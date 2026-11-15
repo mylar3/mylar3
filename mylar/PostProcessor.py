@@ -78,6 +78,43 @@ class _ResultQueue(object):
     def __getattr__(self, name):
         return getattr(self._queue, name)
 
+def first_release_year(comicid):
+    """Year the series' earliest issue went on sale (None if unknown)."""
+    try:
+        row = db.DBConnection().selectone("SELECT MIN(ReleaseDate) FROM issues WHERE ComicID=? AND ReleaseDate IS NOT NULL"
+                                          " AND ReleaseDate != '' AND ReleaseDate NOT LIKE '0000%'", [comicid]).fetchone()
+        return int(row[0][:4]) if row and row[0] else None
+    except Exception:
+        return None
+
+
+DOWNLOAD_FOLDER_ID = re.compile(r' - (\d+)$')
+
+
+def issueid_from_download_folder(sub):
+    """JD2 / DDL downloads land in '<series> #<n> (<year>) - <ddl id>' - map that folder back to the IssueID it
+    was downloaded for, so the folder monitor knows which issue the file is even when its name is mislabelled."""
+    if not sub:
+        return None
+    folder = os.path.normpath(sub).split(os.sep)[0]
+    m = DOWNLOAD_FOLDER_ID.search(folder)
+    if not m:
+        return None
+    try:
+        myDB = db.DBConnection()
+        row = myDB.selectone('SELECT issueid, pack FROM ddl_info WHERE ID=?', [m.group(1)]).fetchone()
+        if row:
+            # a pack's row carries just one of its issues (and packs can be the wrong volume) - it says nothing about each file
+            if not row[0] or row[1] in (1, '1', True):
+                return None
+            return row[0]
+        # the queue row is gone once it's cleared - the snatch log keeps the download id -> issue link (a pack logs several)
+        logged = myDB.select("SELECT DISTINCT IssueID FROM nzblog WHERE ID=? AND PROVIDER LIKE 'DDL%'", [m.group(1)])
+        return logged[0][0] if len(logged) == 1 and logged[0][0] else None
+    except Exception:
+        return None
+
+
 class PostProcessor(object):
     """
     A class which will process a media file according to the post processing settings in the config.
@@ -1230,6 +1267,11 @@ class PostProcessor(object):
                                     else:
                                         logger.info('%s[ISSUE-VERIFY] Found matching issue # %s for ComicID: %s / IssueID: %s' % (module, fcdigit, cs['ComicID'], isc['IssueID']))
 
+                                known_issueid = self.issueid if self.issueid is not None else issueid_from_download_folder(watchmatch.get('sub'))
+                                direct_issue_match = known_issueid is not None and str(known_issueid) == str(isc['IssueID'])
+                                if datematch != "True" and direct_issue_match:
+                                    datematch = "True"
+
                                 if datematch == "True":
                                     #need to reset this to False here so that the True doesn't carry down and avoid the year checks due to the True
                                     datematch = "False"
@@ -1325,7 +1367,6 @@ class PostProcessor(object):
                                         logger.fdebug('not a match')
 
                                     # a run that was handed the IssueID (API / completed-download handling) already knows which issue this is
-                                    direct_issue_match = self.issueid is not None and str(self.issueid) == str(isc['IssueID'])
                                     if all([second_check is False, direct_issue_match is False, cs['WatchValues']['Type'] != 'TPB', cs['WatchValues']['Type'] != 'GN', cs['WatchValues']['Type'] != 'HC', cs['WatchValues']['Type'] != 'One-Shot']):
                                         logger.fdebug('%s %s in filename don\'t match up to what\'s in the dB for %s [%s]. This is a wrong match. Continuing...' % (watchmatch['series_name'], watchmatch['justthedigits'], cs['ComicName'], cs['ComicID']))
                                         continue
@@ -1337,7 +1378,10 @@ class PostProcessor(object):
                                     if all([watchmatch['series_volume'] != 'None', watchmatch['series_volume'] is not None]):
                                         tmp_watchmatch_vol = re.sub("[^0-9]","", watchmatch['series_volume']).strip()
                                         if len(tmp_watchmatch_vol) == 4:
-                                            if int(tmp_watchmatch_vol) == int(watch_values['SeriesYear']):
+                                            # '(2025-)' / '[2025]' labels give the year the series started coming out, while the
+                                            # series year is ComicVine's cover year - a Nov/Dec debut has a cover date in the next year.
+                                            if int(tmp_watchmatch_vol) == int(watch_values['SeriesYear']) or \
+                                                    int(tmp_watchmatch_vol) == first_release_year(cs['ComicID']):
                                                 logger.fdebug('%s[ISSUE-VERIFY][SeriesYear-Volume MATCH] Series Year of %s matched to volume/year label of %s' % (module, watch_values['SeriesYear'], tmp_watchmatch_vol))
                                                 if len(watchvals) == 1:
                                                     logger.fdebug('%s[ISSUE-VERIFY][Lone Volume MATCH] Series Volume Year of %s indicates only volume for this series on your watchlist.' % (module, watch_values['SeriesYear']))
@@ -1382,6 +1426,17 @@ class PostProcessor(object):
                                                     datematch = 'True'
                                     elif datematch == 'False' and watchmatch['issue_year'] is None and lonevol is True:
                                         logger.fdebug('%s[LONE-VOLUME/NO YEAR][MATCH] Only Volume on watchlist matches, no year present in filename. Assuming match based on volume and title.' % module)
+                                        datematch = 'True'
+
+                                    # an explicit 'v4'-style label that disagrees is real evidence of another volume - only a year
+                                    # label (or none) is overridden by the IssueID.
+                                    labelled_volume = re.sub('[^0-9]', '', str(watchmatch['series_volume'] or ''))
+                                    conflicting_label = 0 < len(labelled_volume) < 4 and labelled_volume != str(tmp_watchlist_vol)
+                                    if datematch == 'False' and direct_issue_match and not conflicting_label:
+                                        # a download handed its IssueID (JD2 / DDL / API) is already known to be this issue - a release
+                                        # group labelling it with the series start year (or a wrong year) shouldn't stop it being imported.
+                                        logger.info('%s[ISSUE-VERIFY] Filename year/volume (%s / %s) disagrees with %s #%s, but this download was made for IssueID %s - accepting it.'
+                                                    % (module, watchmatch['issue_year'], watchmatch['series_volume'], cs['ComicName'], isc['Issue_Number'], isc['IssueID']))
                                         datematch = 'True'
 
                                     if datematch == 'True':

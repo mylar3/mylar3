@@ -510,6 +510,14 @@ class FileChecker(object):
             current_pos +=1
             #the series title will always be first and be AT LEAST one word.
             if split_file.index(sf) >= 0 and not volumeprior:
+                # 'Series [2026] 003' - a bracketed year next to the title is the series' start year, same as '(2026-)'
+                bracket_year = re.fullmatch(r'\[(\d{4})\]', sf.strip())
+                in_title = not any(re.fullmatch(r'#?\d+(\.\d+)?', t) for t in split_file[:current_pos])
+                if bracket_year and in_title and volume_found.get('volume') is None and self.checkthedate(bracket_year.group(1)):
+                    volume_found['volume'] = bracket_year.group(1)
+                    volume_found['position'] = split_file.index(sf, current_pos)
+                    logger.fdebug('volume detected as : %s' % sf)
+                    continue
                 dtcheck = re.sub(r'[\(\)\,]', '', sf).strip()
                 #if there's more than one date, assume the right-most date is the actual issue date.
                 if any(['19' in dtcheck, '20' in dtcheck]) and not any([dtcheck.lower().startswith('v19'), dtcheck.lower().startswith('v20')]) and len(dtcheck) >=4:

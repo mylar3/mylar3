@@ -83,3 +83,6 @@ Detective Comics #1027 (2020) (Digital) (Zone-Empire).cbr,Detective Comics,1027,
 Avengers vs. X-Men 001 (2012).cbz,Avengers vs X-Men,001,2012,None,False,
 Batman 001 [2016].cbz,Batman,001,2016,None,True,year in square brackets is not detected
 Batman 1/2 (2016).cbz,Batman,1/2,2016,None,True,slash fraction parsed as series 'Batman 1' issue 2 (½ works)
+Death Vigil [2026] 003 (2026) (digital) (Son of Ultron-Empire).cbr,Death Vigil,003,2026,v2026,False,bracketed series year is a volume year not part of the title
+Saga [2012] 001.cbz,Saga,001,None,v2012,False,bracketed series year without an issue year
+Emperor Aquaman (2025-) 023.cbz,Emperor Aquaman,023,None,v2025,False,open-ended series year

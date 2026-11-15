@@ -241,3 +241,45 @@ def test_process_result_never_blocks(cfg):
 def test_failed_without_download_info(cfg):
     # previously a TypeError on self.download_info['id']
     process.Process('name', '/x', failed=True, download_info=None).post_process()
+
+
+@pytest.mark.unit
+def test_first_release_year(monkeypatch, tmp_path):
+    from mylar import PostProcessor, db as realdb
+    monkeypatch.setattr(mylar, 'DATA_DIR', str(tmp_path))
+    myDB = realdb.DBConnection()
+    myDB.action('CREATE TABLE issues (ComicID TEXT, ReleaseDate TEXT)')
+    for rd in ['2027-01-06', '2026-11-04', '0000-00-00', None]:
+        myDB.action('INSERT INTO issues VALUES (?, ?)', ['177877', rd])
+    try:
+        # Gangs of Gotham: CV series year 2027 (cover date), first issue on sale Nov 2026 - '(2026-)' in filenames
+        assert PostProcessor.first_release_year('177877') == 2026
+        assert PostProcessor.first_release_year('nope') is None
+    finally:
+        realdb.close_thread_connections()
+
+
+@pytest.mark.unit
+def test_issueid_from_download_folder(monkeypatch, tmp_path):
+    from mylar import PostProcessor, db as realdb
+    monkeypatch.setattr(mylar, 'DATA_DIR', str(tmp_path))
+    myDB = realdb.DBConnection()
+    myDB.action('CREATE TABLE ddl_info (ID TEXT, issueid TEXT, pack INTEGER)')
+    myDB.action("INSERT INTO ddl_info VALUES ('397063', '1167156', 0)")
+    myDB.action("INSERT INTO ddl_info VALUES ('41571', '446953', 1)")
+    myDB.action('CREATE TABLE nzblog (IssueID TEXT, ID TEXT, PROVIDER TEXT)')
+    myDB.action("INSERT INTO nzblog VALUES ('1198782', '410698', 'DDL(GetComics)')")     # queue row since cleared
+    myDB.action("INSERT INTO nzblog VALUES ('291165', '41572', 'DDL(GetComics)')")
+    myDB.action("INSERT INTO nzblog VALUES ('294200', '41572', 'DDL(GetComics)')")     # a pack logs several issues
+    try:
+        f = PostProcessor.issueid_from_download_folder
+        assert f('Gunslinger Spawn #54 (2026) - 397063') == '1167156'
+        assert f('Black Widow Vol. 4 #1  8 (2010) - 397063/Black Widow Vol. 4 (001 - 008) (2010) GetComics.INFO') == '1167156'
+        assert f('Gunslinger Spawn #54 (2026) - 999') is None      # no such download
+        assert f('2026.10.28 Image Week') is None                   # not a download folder
+        assert f(None) is None and f('') is None
+        assert f('Swamp Thing Vol. 4 #1  29 (2004-2006) - 41571/Swamp Thing v4 001-029') is None   # packs aren't trusted
+        assert f('Emperor Aquaman #23 (HD-Digital) (2026) - 410698') == '1198782'
+        assert f('Some Pack - 41572') is None
+    finally:
+        realdb.close_thread_connections()
