@@ -117,6 +117,7 @@ def process_ddl_item(item, myDB, link_type_failure):
 
     ctrlval = {'id':      item['id']}
     val = {'status':       'Downloading',
+           'jd2_job_id':   None,
            'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}
     myDB.upsert('ddl_info', val, ctrlval)
 
@@ -182,6 +183,14 @@ def process_ddl_item(item, myDB, link_type_failure):
         if failed_type not in failed:
             failed.append(failed_type)
         logger.fdebug('[%s] link_type_failure: %s' % (item['id'], failed))
+        if ddzstat.get('rate_limited'):
+            # the host is only busy - try another host, and when there is none wait and try this one again
+            # (as JD2 would) instead of marking the issue as failed
+            if retry_next_link(item, failed, mark_failed=False):
+                return
+            if defer_rate_limited(item, ddzstat):
+                link_type_failure.pop(item['id'], None)
+                return
         if not retry_next_link(item, failed):
             link_type_failure.pop(item['id'], None)
     else:
@@ -191,6 +200,62 @@ def process_ddl_item(item, myDB, link_type_failure):
             mylar.search.FailedMark(item['issueid'], item['comicid'], item['id'], ddzstat['filename'] or item.get('filename') or item['id'], item['site'])
         finally:
             finish_item(item['id'], link_type_failure)
+
+
+def queue_builtin(item):
+    """Hand an item to the built-in downloader. The row is marked Queued (so a restart before it runs
+    still recovers it) and any JD2 job id it carried is cleared (so the JD2 monitor doesn't also track
+    it as a JD2 job that has gone missing)."""
+    item = {k: v for k, v in item.items() if k not in ('jd2_job_id', 'jd2_priority_links')}
+    try:
+        db.DBConnection().upsert('ddl_info', {'status': 'Queued', 'jd2_job_id': None,
+                                              'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M')},
+                                 {'id': item['id']})
+    except Exception as e:
+        logger.warn('[DDL-QUEUE] Unable to mark %s as queued: %s' % (item.get('id'), e))
+    mylar.DDL_QUEUE.put(item)
+
+
+RATE_LIMIT_MAX_DEFERRALS = 6
+DEFAULT_DEFER_MINUTES = 15
+_timers = []
+
+
+def defer_minutes(ddzstat):
+    """How long to leave a rate-limited host alone: the server's Retry-After, else the main-server
+    cooldown setting, else DEFAULT_DEFER_MINUTES."""
+    try:
+        cooldown = int(getattr(mylar.CONFIG, 'DDL_MAIN_COOLDOWN', 0) or 0)
+    except (TypeError, ValueError):
+        cooldown = 0
+    retry_after = ddzstat.get('retry_after') or 0
+    return max(-(-int(retry_after) // 60), cooldown or DEFAULT_DEFER_MINUTES)
+
+
+def defer_rate_limited(item, ddzstat):
+    """Put a rate-limited item back on the queue after a wait. Returns False once it has been
+    deferred RATE_LIMIT_MAX_DEFERRALS times (it is then failed as usual)."""
+    count = item.get('rate_limit_deferrals') or 0
+    if count >= RATE_LIMIT_MAX_DEFERRALS:
+        logger.warn('[DDL-RATE-LIMIT] %s is still rate-limited after %s retries - giving up on it.' % (item.get('series'), count))
+        return False
+    minutes = defer_minutes(ddzstat)
+    retry = dict(item, rate_limit_deferrals=count + 1)
+    # keep any partial file so the retry resumes it
+    partial = os.path.join(mylar.CONFIG.DDL_LOCATION or '', ddzstat.get('filename') or '') if ddzstat.get('filename') else None
+    retry['resume'] = os.path.getsize(partial) if partial and os.path.isfile(partial) and os.path.getsize(partial) > 0 else None
+    # Queued in the database too, so a restart before the timer fires still picks it up
+    db.DBConnection().upsert('ddl_info', {'status': 'Queued', 'jd2_job_id': None,
+                                          'updated_date': datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}, {'id': item['id']})
+    if item['id'] in mylar.DDL_QUEUED:
+        mylar.DDL_QUEUED.remove(item['id'])
+    timer = threading.Timer(minutes * 60, mylar.DDL_QUEUE.put, args=(retry,))
+    timer.daemon = True
+    timer.start()
+    _timers[:] = [t for t in _timers if t.is_alive()] + [timer]
+    logger.info('[DDL-RATE-LIMIT] %s is rate-limited via %s and has no other host - retrying in %s minutes (retry %s of %s).'
+                % (item.get('series'), item.get('link_type'), minutes, count + 1, RATE_LIMIT_MAX_DEFERRALS))
+    return True
 
 
 def run_downloader(item):
@@ -349,7 +414,8 @@ def recover_interrupted_downloads():
     possible); older ones are left for the user to restart from the queue page."""
     myDB = db.DBConnection()
     try:
-        rows = myDB.select("SELECT * FROM ddl_info WHERE status IN ('Queued', 'Downloading') AND (jd2_job_id IS NULL OR jd2_job_id = '')")
+        rows = myDB.select("SELECT * FROM ddl_info WHERE status IN ('Queued', 'Downloading') AND (jd2_job_id IS NULL OR jd2_job_id = ''"
+                           " OR link_type IN (%s))" % ', '.join("'%s'" % t for t in getcomics.MAIN_LINK_TYPES))
     except Exception as e:
         logger.warn('[DDL-RECOVERY] Unable to check for interrupted downloads: %s' % e)
         return 0
@@ -383,11 +449,11 @@ def recover_interrupted_downloads():
                    'packinfo': None, 'site': row.get('site') or 'DDL(GetComics)', 'remote_filesize': row.get('remote_filesize') or 0,
                    'resume': resume}
         myDB.upsert('ddl_info', {'status': 'Queued'}, {'id': record_id})
-        if getattr(mylar.CONFIG, 'JD2_ENABLE', False) and payload['site'] == 'DDL(GetComics)':
+        if getattr(mylar.CONFIG, 'JD2_ENABLE', False) and payload['site'] == 'DDL(GetComics)' and payload['link_type'] not in getcomics.MAIN_LINK_TYPES:
             payload['jd2_job_id'] = 0
             mylar.JD2_QUEUE.put(payload)
         else:
-            mylar.DDL_QUEUE.put(payload)
+            queue_builtin(payload)
         requeued += 1
         logger.info('[DDL-RECOVERY] Requeued interrupted download %s (%s)%s' % (row.get('series'), record_id,
                     ' - resuming from %s bytes' % resume if resume else ''))

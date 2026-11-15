@@ -1387,7 +1387,8 @@ class GC(object):
                 except Exception as err:
                     logger.warn('[JD2] Unable to enqueue %s for downloading: %s', tmp_filename, err)
             else:
-                mylar.DDL_QUEUE.put(queue_payload)
+                from mylar.queues.ddl import queue_builtin
+                queue_builtin(queue_payload)
             cnt += 1
 
         return {'success': True, 'site': link_type}
@@ -1539,9 +1540,13 @@ class GC(object):
             return self._ddl_failure(filename, link_type)
         except DDLError as e:
             logger.warn('[DDL] %s' % e)
-            if e.rate_limited and link_type in MAIN_LINK_TYPES:
-                start_main_cooldown('Rate limited (HTTP 429) by the GetComics download server')
-            return self._ddl_failure(filename, link_type)
+            failure = self._ddl_failure(filename, link_type)
+            if e.rate_limited:
+                if link_type in MAIN_LINK_TYPES:
+                    start_main_cooldown('Rate limited (HTTP 429) by the GetComics download server')
+                # tells the queue to wait and retry rather than fail the issue when there's no other host
+                failure.update(rate_limited=True, retry_after=e.retry_after)
+            return failure
         except Exception as e:
             logger.error('[ERROR] %s' % e)
             return self._ddl_failure(filename, link_type)

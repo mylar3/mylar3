@@ -19,7 +19,7 @@ from .. import logger
 from mylar import db, getcomics
 from mylar.downloaders import pixeldrain
 from mylar.downloaders.jdownloader2 import JDownloader2, downloaded_files, format_job_id, local_package_path, package_folder
-from mylar.queues.ddl import retry_next_link
+from mylar.queues.ddl import queue_builtin, retry_next_link
 
 POLL_INTERVAL = 15
 # how long a job may be absent from JD2 (eg. auto-removed after finishing) before deciding it failed
@@ -99,14 +99,14 @@ class JD2Monitor(object):
         package_name = package_folder(item)
         if client is None:
             logger.warn('[JD2] JD2 unavailable; sending %s to the direct DDL queue.' % package_name)
-            mylar.DDL_QUEUE.put(payload)
+            queue_builtin(payload)
             return
         link = item['link']
         if item.get('link_type') in getcomics.MAIN_LINK_TYPES or getcomics.is_gc_file_host(link):
             # the GetComics main/mirror servers (fsN.comicfiles.ru) are Cloudflare protected and JD2 has no
             # way through that - Mylar's own downloader does (FlareSolverr), so it takes these.
             logger.info('[JD2] %s is on the GetComics download servers (Cloudflare protected) - downloading it directly instead.' % package_name)
-            mylar.DDL_QUEUE.put(payload)
+            queue_builtin(payload)
             return
         if getcomics.is_gc_url(link):
             # JD2 has none of Mylar's Cloudflare (FlareSolverr) cookies, so it would only ever see
@@ -118,13 +118,13 @@ class JD2Monitor(object):
                 return self.failed(None, item, 'unable to resolve GetComics link %s: %s' % (item['link'], err))
             if getcomics.is_gc_url(link) or getcomics.is_gc_file_host(link):
                 logger.info('[JD2] %s is served from GetComics itself (Cloudflare protected) - downloading it directly instead.' % package_name)
-                mylar.DDL_QUEUE.put(payload)
+                queue_builtin(payload)
                 return
             logger.fdebug('[JD2] Resolved %s -> %s' % (item['link'], link))
         result = client.submit(link, package_name, item['id'], item)
         if not result.get('status') or not result.get('jobid'):
             logger.warn('[JD2] Submission failed for %s (%s); falling back to the direct DDL queue.' % (package_name, result.get('error')))
-            mylar.DDL_QUEUE.put(payload)
+            queue_builtin(payload)
             return
         payload['jd2_job_id'] = result['jobid']
         logger.info('[JD2] JD2 job %s submitted for %s via %s' % (result['jobid'], package_name, item.get('link_type')))
@@ -142,7 +142,8 @@ class JD2Monitor(object):
     def repopulate(self):
         try:
             rows = self.myDB.select(
-                "SELECT * FROM ddl_info WHERE jd2_job_id IS NOT NULL AND status IN ('Queued', 'Downloading')"
+                "SELECT * FROM ddl_info WHERE jd2_job_id IS NOT NULL AND jd2_job_id != '' AND status IN ('Queued', 'Downloading')"
+                " AND (link_type IS NULL OR link_type NOT IN (%s))" % ', '.join("'%s'" % t for t in getcomics.MAIN_LINK_TYPES)
             )
         except Exception as err:
             logger.warn('[JD2-QUEUE] Unable to repopulate JD2 monitor queue: %s' % err)

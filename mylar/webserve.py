@@ -3910,7 +3910,8 @@ class WebInterface(object):
                     continue
                 else:
                     resume = None
-                mylar.DDL_QUEUE.put({'link': item['link'],
+                from mylar.queues.ddl import queue_builtin
+                queue_builtin({'link': item['link'],
                                      'mainlink': item['mainlink'],
                                      'series': item['series'],
                                      'year': item['year'],

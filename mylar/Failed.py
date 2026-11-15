@@ -307,6 +307,7 @@ class FailedProcessor(object):
             IssueNumber = self.oneoffinfo['IssueNumber']
 
         else:
+            annchk = "no"
             if 'annual' in self.nzb_name.lower():
                 logger.info(module + ' Annual detected.')
                 annchk = "yes"
@@ -314,11 +315,18 @@ class FailedProcessor(object):
             else:
                 issuenzb = myDB.selectone("SELECT * from issues WHERE IssueID=? AND ComicName NOT NULL", [self.issueid]).fetchone()
 
-            ctrlVal = {"IssueID": self.issueid}
-            Vals = {"Status":    'Failed'}
-            myDB.upsert("issues", Vals, ctrlVal)
-            ComicName = issuenzb['ComicName']
-            IssueNumber = issuenzb['Issue_Number']
+            if issuenzb is None:
+                # not on the watchlist (eg. a one-off whose series was never added) - upserting here would
+                # insert an empty issue row, so only record it in the failed history
+                logger.fdebug(module + ' IssueID %s is not in the watchlist - recording the failure in history only.' % self.issueid)
+                ComicName = self.nzb_name
+                IssueNumber = None
+            else:
+                ctrlVal = {"IssueID": self.issueid}
+                Vals = {"Status":    'Failed'}
+                myDB.upsert("annuals" if annchk == "yes" else "issues", Vals, ctrlVal)
+                ComicName = issuenzb['ComicName']
+                IssueNumber = issuenzb['Issue_Number']
 
         ctrlVal = {"ID":       self.id,
                    "Provider": self.prov,

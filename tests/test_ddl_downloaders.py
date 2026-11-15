@@ -639,3 +639,16 @@ def test_recover_disabled_only_resets_status(env):
     assert ddl.recover_interrupted_downloads() == 0
     assert mylar.DDL_QUEUE.empty()
     assert env.db.upserts == [('ddl_info', {'status': 'Queued'}, {'id': 'a'})]
+
+
+@pytest.mark.unit
+def test_gc_rate_limit_is_reported_to_the_queue(env):
+    s = Session(Resp(429, headers={'Retry-After': '3600'}))
+    result = gc(s).downloadit('rec1', 'https://dl.example/file.cbz', 'main', issueid='9', link_type='GC-Main')
+    assert result['success'] is False and result['rate_limited'] is True and result['retry_after'] == 3600
+
+
+@pytest.mark.unit
+def test_gc_other_failures_are_not_reported_as_rate_limited(env):
+    result = gc(Session(Resp(404))).downloadit('rec1', 'https://dl.example/file.cbz', 'main', issueid='9', link_type='GC-Main')
+    assert result['success'] is False and not result.get('rate_limited')

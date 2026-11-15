@@ -124,9 +124,11 @@ class PixelDrain(object):
             return self.download_file(info, issueid)
         except PixelDrainError as e:
             logger.warn('[PixelDrain] %s' % e)
+            failure = self._failure()
             if e.rate_limited:
                 start_cooldown(str(e))
-            return self._failure()
+                failure['rate_limited'] = True
+            return failure
         except Exception as e:
             logger.warn('[PixelDrain][ERROR] Unexpected error downloading %s: %s' % (link, e))
             return self._failure()
