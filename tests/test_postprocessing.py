@@ -283,3 +283,20 @@ def test_issueid_from_download_folder(monkeypatch, tmp_path):
         assert f('Some Pack - 41572') is None
     finally:
         realdb.close_thread_connections()
+
+
+@pytest.mark.unit
+def test_pull_entry_by_name(monkeypatch, tmp_path):
+    from mylar import PostProcessor, db as realdb
+    monkeypatch.setattr(mylar, 'DATA_DIR', str(tmp_path))
+    myDB = realdb.DBConnection()
+    myDB.action('CREATE TABLE weekly (COMIC TEXT, DynamicName TEXT, ISSUE TEXT, weeknumber TEXT, year TEXT, ComicID TEXT)')
+    myDB.action("INSERT INTO weekly VALUES ('Gambit Gone', 'gambitgone', '1', '38', '2026', NULL)")    # added before the series was watched
+    myDB.action("INSERT INTO weekly VALUES ('Gambit Gone', 'gambitgone', '2', '9', '2026', NULL)")
+    try:
+        row = PostProcessor.pull_entry_by_name(myDB, 'GambitGone')
+        assert (row[2], row[3]) == ('1', '38')                  # most recent week, compared numerically
+        assert PostProcessor.pull_entry_by_name(myDB, 'gambitgoneagain') is None
+        assert PostProcessor.pull_entry_by_name(myDB, None) is None
+    finally:
+        realdb.close_thread_connections()

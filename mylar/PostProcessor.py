@@ -88,6 +88,17 @@ def first_release_year(comicid):
         return None
 
 
+def pull_entry_by_name(myDB, dynamic_name):
+    """Most recent weekly pull entry whose title matches the series (Comic, DynamicName, Issue, weeknumber, year)."""
+    if not dynamic_name:
+        return None
+    try:
+        return myDB.selectone('SELECT Comic, DynamicName, Issue, weeknumber, year FROM weekly WHERE DynamicName = ? COLLATE NOCASE'
+                              ' ORDER BY year DESC, CAST(weeknumber AS INTEGER) DESC', [dynamic_name]).fetchone()
+    except Exception:
+        return None
+
+
 DOWNLOAD_FOLDER_ID = re.compile(r' - (\d+)$')
 
 
@@ -1305,6 +1316,9 @@ class PostProcessor(object):
                                         if any([cs['DynamicName'] == dynamic_seriesname, any(alt_listing)]) and all([cs['WatchValues']['Type'] != 'TPB', cs['WatchValues']['Type'] != 'GN', cs['WatchValues']['Type'] != 'HC', cs['WatchValues']['Type'] != 'One-Shot']):
                                             logger.fdebug('name match exact : %s - %s' % (cs['DynamicName'], dynamic_seriesname))
                                             test = myDB.selectone('SELECT Comic, DynamicName, Issue, weeknumber, year FROM weekly WHERE ComicID = ? ORDER BY year DESC, CAST(weeknumber AS INTEGER) DESC', [cs['ComicID']]).fetchone()
+                                            if not test:
+                                                # pull entries built before the series was added to the watchlist aren't linked to its ComicID
+                                                test = pull_entry_by_name(myDB, cs['DynamicName'])
                                             if test:
                                                 logger.fdebug('test matched to ComicID: %s' % (cs['ComicID']))
                                                 week_comic = test[0]
@@ -1349,17 +1363,12 @@ class PostProcessor(object):
                                                 else:
                                                     # if the name matches, but the data isn't present on the pull from a previous week (due to being a new install)
                                                     # it won't be able to post-process. Get current issue date, resolve to week and see if week is present in pull.
-                                                    ischk = isc['ReleaseDate']
-                                                    if ischk:
-                                                        rls_the_date = datetime.datetime.strptime(isc['ReleaseDate'], '%Y-%m-%d')
-                                                        rls_weeknumber = rls_the_date.isocalendar()[1]
-                                                        rls_weekyear = rls_the_date.isocalendar()[0]
-                                                        popit = myDB.select("SELECT * FROM sqlite_master WHERE name='weekly' and type='table'")
-                                                        if popit:
-                                                            w_results = myDB.select("SELECT * from weekly WHERE weeknumber=? AND year=?", [rls_weeknumber,rls_weekyear])
-                                                            if len(w_results) == 0:
-                                                                # if the week doesn't exist, let it pass... (or we can possibly force recreate?)
-                                                                second_check = True
+                                                    # The pull list doesn't list this series at all (by ComicID or by name) - a new series, or a
+                                                    # week whose pull data is incomplete. Missing pull data says nothing against the file, so
+                                                    # leave it to the year/volume checks below rather than rejecting it as a wrong match.
+                                                    logger.fdebug('%s %s is not on the pull list - nothing there contradicts it. Letting the dates verify below.'
+                                                                  % (watchmatch['series_name'], watchmatch['justthedigits']))
+                                                    second_check = True
                                         else:
                                             pass
                                             #logger.info('name in dB (%s) does not match name in file (%s)' % (cs['ComicName'], watchmatch['series_name']))
