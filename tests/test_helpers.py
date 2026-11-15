@@ -6,7 +6,6 @@ import tests.fixtures
 from tests.fixtures import patch_datetime, patch_time
 
 import socket
-import stun
 import platform
 import os
 import subprocess

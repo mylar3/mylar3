@@ -253,14 +253,14 @@ class Maintenance(object):
                             logger.info('[MAINTENANCE-MODE][STATUS] Current Import: %s' % (cm[5]))
                             if cm[6] is not None:
                                 logger.info('[MAINTENANCE-MODE][STATUS] Last Successful Import: %s [%s]' % (cm[7], cm[6]))
-                        except:
+                        except Exception:
                             pass
                     elif cm[2] == 'completed':
                         logger.info('[MAINTENANCE-MODE][STATUS] Last Successful Import: %s [%s]' % (cm[7], cm[6]))
                 else:
                     logger.info('[MAINTENANCE-MODE][STATUS] Current Progress: %s [mode: %s]' % (cm[2].upper(), cm[1]))
             if found is False:
-                raise Error
+                raise Exception
         except Exception as e:
             logger.info('[MAINTENANCE-MODE][STATUS] Nothing is currently running')
 
@@ -272,8 +272,8 @@ class Maintenance(object):
             self.sql_attach()
             query = "DELETE FROM maintenance"
             self.db.execute(query)
-            query = "INSERT INTO maintenance (id, mode, total, status) VALUES (%s,'%s',%s,'%s')" % ('1', self.mode, len(self.comiclist), "running")
-            self.db.execute(query)
+            query = "INSERT INTO maintenance (id, mode, total, status) VALUES (?,?,?,?)"
+            self.db.execute(query, ('1', self.mode, len(self.comiclist), "running"))
             self.sql_close()
             logger.info('[MAINTENANCE-MODE][%s] Found %s series in previous db. Preparing to migrate into existing db.' % (self.mode.upper(), len(self.comiclist)))
             count = 1
@@ -412,11 +412,11 @@ class Maintenance(object):
                     shutil.copy2(cback_path, cback_path + '.000')
 
                     #logger.fdebug('[Rolling_Versioning %s-%s] copying %s to %s' % ('original', '.backup', source_file, cback_path))
-                    shutil.copy2(source_file, cback_path)
+                    self.copy_backup_source(cf, source_file, cback_path)
                     db_backed = cback_path
                 else:
                     #logger.fdebug('Backing up existing %s as %s' % (cf, cback_path))
-                    shutil.copy2(source_file, cback_path)
+                    self.copy_backup_source(cf, source_file, cback_path)
                     db_backed = cback_path
             except Exception as e:
                 logger.warn('[%s] Unable to make proper backup of %s in %s' % (e, cf, source_file))
@@ -430,6 +430,22 @@ class Maintenance(object):
                     rtn_message.append({'status': 'failure', 'file': cf})
 
         return rtn_message
+
+    @staticmethod
+    def copy_backup_source(cf, source_file, dest_file):
+        if cf != 'mylar database':
+            shutil.copy2(source_file, dest_file)
+            return
+        # use sqlite's online backup so writes still sitting in the WAL file are included
+        src = sqlite3.connect(source_file)
+        try:
+            dst = sqlite3.connect(dest_file)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
 
     def update_db(self):
 

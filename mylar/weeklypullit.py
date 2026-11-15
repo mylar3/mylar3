@@ -15,6 +15,8 @@
 
 
 
+import traceback
+
 import mylar
 
 from mylar import logger, helpers, weeklypull
@@ -27,8 +29,18 @@ class Weekly():
         logger.info('[WEEKLY] Checking Weekly Pull-list for new releases/updates')
         helpers.job_management(write=True, job='Weekly Pullist', current_run=helpers.utctimestamp(), status='Running')
         mylar.WEEKLY_STATUS = 'Running'
-        weeklypull.pullit()
-        weeklypull.future_check()
-        helpers.job_management(write=True, job='Weekly Pullist', last_run_completed=helpers.utctimestamp(), status='Waiting')
-        #mylar.WEEKLY_STATUS = 'Waiting'
+        try:
+            weeklypull.pullit()
+        except Exception as e:
+            logger.error('[WEEKLY] Updating the pull-list failed: %s' % e)
+            logger.error(traceback.format_exc())
+        try:
+            # independent of the pull-list itself, so still run it if the above failed
+            weeklypull.future_check()
+        except Exception as e:
+            logger.error('[WEEKLY] Checking future releases failed: %s' % e)
+            logger.error(traceback.format_exc())
+        finally:
+            helpers.job_management(write=True, job='Weekly Pullist', last_run_completed=helpers.utctimestamp(), status='Waiting')
+            #mylar.WEEKLY_STATUS = 'Waiting'
 

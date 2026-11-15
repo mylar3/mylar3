@@ -1,0 +1,232 @@
+# Filenames used for the parser regression snapshot (tests/test_filechecker_snapshot.py).
+# One per line; lines starting with # are ignored. Add new real-world names here, then
+# regenerate the snapshot with: MYLAR_UPDATE_SNAPSHOT=1 pytest tests/test_filechecker_snapshot.py
+Batman 001 (2016).cbz
+Batman 001 (2016) (Digital) (Zone-Empire).cbr
+Batman #1 (2016).cbz
+Batman v3 001 (2016).cbz
+Batman Vol. 3 001 (2016).cbz
+Batman Vol 3 #001 (2016).cbz
+Batman (2016) 001.cbz
+Batman (2016-) 001.cbz
+Batman 001 (of 12) (2016).cbz
+Batman 01 (of 06) (2016) (digital) (Minutemen-Slayer).cbr
+Batman Annual 001 (2017).cbz
+Batman Annual 2017 (2017).cbz
+Batman Annual #1 (2017).cbz
+Batman 2017 Annual 001 (2017).cbz
+Batman 000 (2016).cbz
+Batman 0 (2016).cbz
+Batman -1 (1994).cbz
+Batman 1.5 (2016).cbz
+Batman 001.1 (2016).cbz
+Batman 15.MU (2013).cbz
+Batman 5AU (2013).cbz
+Batman 1000 (2020).cbz
+Batman 401 (1986).cbz
+Batman 001 - The Court of Owls (2011).cbz
+Batman 001 - The Court of Owls, Part One (2011).cbz
+Batman - The Long Halloween 001 (1996).cbz
+Batman - The Long Halloween (1996) 001.cbz
+Batman & Robin 001 (2009).cbz
+Batman and Robin 001 (2009).cbz
+Batman & Robin Eternal 001 (2015).cbz
+Batman '66 001 (2013).cbz
+Batman Beyond 2.0 001 (2013).cbz
+Batman Beyond 001 (2016) (Webrip) (The Last Kryptonian-DCP).cbr
+Batman - Year One TPB (2005).cbz
+Batman - Year One (2005) (TPB).cbz
+Batman Vol. 1 - I Am Gotham (2017) (TPB).cbz
+Batman v01 - I Am Gotham (2017).cbz
+Batman 001 [2016].cbz
+Batman 001 (2016) [Digital].cbz
+Batman 001 (2016)(Digital)(Zone-Empire).cbr
+Batman_001_(2016).cbz
+Batman.001.2016.cbz
+Batman.001.(2016).cbz
+Batman 001 (2016-06-15).cbz
+Batman 001 (June 2016).cbz
+Batman 001 (2016) (2 covers).cbz
+Batman 001 (2016) (36p ctc).cbz
+Batman 001 (2016) (1920px).cbz
+Batman 001 (2016) (c2c).cbz
+Batman 001 (2016) (Variant Cover).cbz
+Batman 001 (2016) (Director's Cut).cbz
+Batman 001 Director's Cut (2016).cbz
+Batman 1/2 (2016).cbz
+Batman ½ (2016).cbz
+Batman 001 (2016) (noads).cbz
+Batman 001 (2016) GetComics.INFO.cbz
+Detective Comics 1027 (2020).cbz
+Detective Comics #1027 (2020) (Digital) (Zone-Empire).cbr
+Detective Comics v2 052 (2016).cbz
+Detective Comics 027 (1939).cbz
+Action Comics 1000 (2018).cbz
+Action Comics 1000 (2018) (Deluxe Edition).cbz
+X-Men 001 (1991).cbz
+X-Men '92 001 (2016).cbz
+X-Men - Red 001 (2018).cbz
+X-Men Red 001 (2018).cbz
+X-Force 001 (2019).cbz
+Uncanny X-Men 266 (1990).cbz
+Uncanny X-Men v5 001 (2019).cbz
+Astonishing X-Men 001 (2004).cbz
+All-New X-Men 001 (2013).cbz
+Spider-Man 2099 001 (2015).cbz
+Spider-Man 001 (1990).cbz
+The Amazing Spider-Man 300 (1988).cbz
+Amazing Spider-Man 300 (1988).cbz
+Amazing Spider-Man, The 300 (1988).cbz
+Amazing Spider-Man 001.LR (2016).cbz
+Amazing Spider-Man 016.HU (2015).cbz
+Spider-Man - Miles Morales 001 (2018).cbz
+Miles Morales - Spider-Man 001 (2019).cbz
+Superior Spider-Man 001 (2013).cbz
+Spider-Gwen 001 (2015).cbz
+Web of Spider-Man 001 (1985).cbz
+Avengers 001 (2018).cbz
+The Avengers 001 (1963).cbz
+Avengers 1,000,000 BC 001 (2008).cbz
+Avengers 4 (1964).cbz
+Avengers vs. X-Men 001 (2012).cbz
+Avengers vs X-Men 001 (2012).cbz
+AvX - VS 001 (2012).cbz
+Avengers Forever 001 (2021).cbz
+Avengers - No Road Home 001 (2019).cbz
+New Avengers 001 (2005).cbz
+Young Avengers 001 (2005).cbz
+Fantastic Four 001 (1961).cbz
+Fantastic Four 600 (2012).cbz
+FF 001 (2011).cbz
+Hulk 001 (2008).cbz
+The Incredible Hulk 181 (1974).cbz
+Immortal Hulk 001 (2018).cbz
+Iron Man 001 (1968).cbz
+Iron Man 2020 001 (2020).cbz
+Iron Man 2.0 001 (2011).cbz
+Daredevil 001 (2016).cbz
+Daredevil v5 001 (2016).cbz
+Captain America 001 (2018).cbz
+Captain America - Sam Wilson 001 (2015).cbz
+Thor 001 (2020).cbz
+The Mighty Thor 001 (2016).cbz
+Saga 001 (2012).cbz
+Saga 054 (2018).cbz
+Saga Vol. 1 (2012) (TPB).cbz
+The Walking Dead 001 (2003).cbz
+Walking Dead 193 (2019).cbz
+The Walking Dead Deluxe 001 (2020).cbz
+Invincible 001 (2003).cbz
+Invincible 144 (2018).cbz
+Paper Girls 001 (2015).cbz
+East of West 001 (2013).cbz
+Descender 001 (2015).cbz
+Monstress 001 (2015).cbz
+Something is Killing the Children 001 (2019).cbz
+Once & Future 001 (2019).cbz
+Die!Die!Die! 001 (2018).cbz
+Ice Cream Man 001 (2018).cbz
+Gideon Falls 001 (2018).cbz
+Hellboy 001 (1994).cbz
+Hellboy - Seed of Destruction 001 (1994).cbz
+Hellboy and the B.P.R.D. 1952 001 (2014).cbz
+B.P.R.D. 001 (2002).cbz
+B.P.R.D. Hell on Earth 100 (2012).cbz
+Sandman 001 (1989).cbz
+The Sandman 001 (1989).cbz
+The Sandman - Overture 001 (2013).cbz
+Y - The Last Man 001 (2002).cbz
+100 Bullets 001 (1999).cbz
+2000 AD 2000 (2016).cbz
+2000 AD Prog 2100 (2018).cbz
+Judge Dredd Megazine 400 (2018).cbz
+Transformers 001 (2019).cbz
+Transformers vs. G.I. Joe 001 (2014).cbz
+G.I. Joe - A Real American Hero 250 (2018).cbz
+Teenage Mutant Ninja Turtles 100 (2019).cbz
+TMNT 001 (2011).cbz
+Star Wars 001 (2015).cbz
+Star Wars - Darth Vader 001 (2015).cbz
+Star Wars - Doctor Aphra 001 (2017).cbz
+Star Wars Adventures 001 (2017).cbz
+Doctor Who - The Thirteenth Doctor 001 (2018).cbz
+Doctor Strange 001 (2015).cbz
+Dr. Strange 001 (1974).cbz
+Mr. Miracle 001 (2017).cbz
+Mister Miracle 001 (2017).cbz
+Wonder Woman 750 (2020).cbz
+Wonder Woman 001 (2016).cbz
+Wonder Woman '77 Meets the Bionic Woman 001 (2016).cbz
+Justice League 001 (2018).cbz
+Justice League of America 001 (2017).cbz
+Justice League - No Justice 001 (2018).cbz
+JLA 001 (1997).cbz
+Green Lantern 001 (2011).cbz
+Green Lantern Corps 001 (2006).cbz
+Green Lantern - Earth One (2018) (GN).cbz
+Superman - Earth One v01 (2010).cbz
+Superman 001 (2018).cbz
+Superman 75 (1993).cbz
+Superman Annual 001 (2019).cbz
+Superman - Red Son 001 (2003).cbz
+Superman & Batman - Generations 001 (1999).cbz
+DC Comics Presents 001 (1978).cbz
+Dark Nights - Metal 001 (2017).cbz
+Dark Knights Rising - The Wild Hunt 001 (2018).cbz
+Doomsday Clock 001 (2017).cbz
+Heroes in Crisis 001 (2018).cbz
+Infinite Crisis 001 (2005).cbz
+Crisis on Infinite Earths 001 (1985).cbz
+Flashpoint 001 (2011).cbz
+The Flash 001 (2016).cbz
+Flash 001 (2016).cbz
+The Flash 750 (2020).cbz
+Harley Quinn 001 (2016).cbz
+Harley Quinn & Poison Ivy 001 (2019).cbz
+Catwoman 001 (2018).cbz
+Nightwing 001 (2016).cbz
+Nightwing v4 001 (2016).cbz
+Red Hood and the Outlaws 001 (2016).cbz
+Teen Titans 001 (2016).cbz
+Titans 001 (2016).cbz
+Aquaman 001 (2016).cbz
+Shazam! 001 (2019).cbz
+Swamp Thing 001 (1972).cbz
+Hawkman 001 (2018).cbz
+Deadpool 001 (2016).cbz
+Deadpool Kills the Marvel Universe 001 (2012).cbz
+Deadpool & the Mercs for Money 001 (2016).cbz
+Venom 001 (2018).cbz
+Venom 150 (2017).cbz
+Absolute Carnage 001 (2019).cbz
+House of X 001 (2019).cbz
+Powers of X 001 (2019).cbz
+Marauders 001 (2019).cbz
+Wolverine 001 (2020).cbz
+Wolverine 8 (2010).cbz
+Old Man Logan 001 (2016).cbz
+Moon Knight 001 (2016).cbz
+Ms. Marvel 001 (2014).cbz
+Ms Marvel 001 (2014).cbz
+Black Panther 001 (2016).cbz
+Silver Surfer 001 (2016).cbz
+Guardians of the Galaxy 001 (2019).cbz
+Champions 001 (2019).cbz
+Marvel Comics 1000 (2019).cbz
+Marvel Comics Presents 001 (2019).cbz
+What If 001 (1977).cbz
+What If? 001 (1977).cbz
+The Boys 001 (2006).cbz
+Preacher 001 (1995).cbz
+Transmetropolitan 001 (1997).cbz
+Fables 001 (2002).cbz
+Lumberjanes 001 (2014).cbz
+Rick and Morty 001 (2015).cbz
+Archie 001 (2015).cbz
+Archie 1000 (2019).cbz
+Sonic the Hedgehog 001 (2018).cbz
+Usagi Yojimbo 001 (2019).cbz
+Witchblade 001 (1995).cbz
+Spawn 300 (2019).cbz
+Spawn 001 (1992).cbz
+Savage Dragon 001 (1993).cbz

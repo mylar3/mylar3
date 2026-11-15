@@ -24,7 +24,7 @@ from urllib.parse import urlencode
 import os.path
 import subprocess
 import time
-import simplejson
+import json as simplejson
 import json
 import requests
 import smtplib

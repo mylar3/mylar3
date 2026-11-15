@@ -8,6 +8,7 @@
                 <div id="subhead_menu">
                       <a id="menu_link_refresh" href="#" title="Restart stalled queue" onclick="doAjaxCall('ddl_requeue?mode=restart_queue',$(this),'table')" data-success="Restarted Queue">Restart Queue</a>
                       <a id="menu_link_refresh" href="#" title="Clear the queue of all Qeueued entries" onclick="ajaxcallit('clear_queue')" data-success="Qeueue successfully cleared">Clear Queue</a>
+                      <a id="menu_link_refresh" href="#" title="Remove completed downloads from this list (downloaded files are kept)" onclick="ajaxcallit('clear_completed')" data-success="Completed items cleared">Clear Completed</a>
                 </div>
         </div>
 </%def>
@@ -107,7 +108,11 @@
                             document.getElementById("series").innerHTML = obj['a_series'];
                             document.getElementById("filename").innerHTML = obj['a_filename'];
                             document.getElementById("size").innerHTML = obj['a_size'];
-                            document.getElementById("status").innerHTML = status;
+                            var others = obj['others'] || 0;
+                            document.getElementById("status").innerHTML = others > 0 ? status + ' (+' + others + ' more - see the % column below)' : status;
+                            if (others > 0) {
+                                $('#queue_table').DataTable().ajax.reload(null, false);
+                            }
                             qmm = document.getElementById("btn_menu");
                             if (qmm.style.display == "inline-block"){
                                 document.getElementById("arestartddl").style.display = "none";
@@ -176,9 +181,11 @@
                        $('#ajaxMsg').html("<div class='msg'><span class='ui-icon ui-icon-check'></span>"+objd['message']+"</div>");
                    } else if (qmode == 'restart-queue') {
                        $('#ajaxMsg').html("<div class='msg'><span class='ui-icon ui-icon-check'></span>"+objd['message']+"</div>");
-                   } else if (qmode == 'clear_queue') {
+                   } else if (qmode == 'clear_queue' || qmode == 'clear_completed') {
                        $('#ajaxMsg').html("<div class='msg'><span class='ui-icon ui-icon-check'></span>"+objd['message']+"</div>");
                    }
+                   // reload once the server has applied the change, so removed rows disappear
+                   $('#queue_table').DataTable().ajax.reload(null, false);
 
             });
             $('#ajaxMsg').addClass('success').fadeIn().delay(3000).fadeOut();

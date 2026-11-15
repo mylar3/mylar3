@@ -49,7 +49,7 @@ class WebViewer(object):
 
         try:
             ish_id
-        except:
+        except Exception:
             logger.warn("WebReader: ish_id not set!")
 
         myDB = db.DBConnection()

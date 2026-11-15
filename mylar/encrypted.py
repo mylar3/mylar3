@@ -15,6 +15,7 @@
 
 import random
 import base64
+import hmac
 import re
 import sys
 import os
@@ -54,3 +55,8 @@ class Encryptor(object):
        else:
            return {'status': True, 'password': passd[:-8].decode('utf-8')}
 
+def secret_matches(supplied, expected):
+    """Constant-time comparison so keys/passwords can't be recovered by timing responses."""
+    if supplied is None or expected is None:
+        return False
+    return hmac.compare_digest(str(supplied).encode('utf-8'), str(expected).encode('utf-8'))

@@ -26,33 +26,42 @@ import calendar
 import mylar
 from mylar import db, logger, helpers, filechecker
 
-def addvialist(queue):
-    while True:
-        if queue.qsize() >= 1:
-            time.sleep(3)
-            item = queue.get(True)
-            #logger.fdebug('addvialist - item: %s' % (item,))
-            if item == 'exit':
-                break
-            try:
-                r_mode = item['r_mode']
-            except Exception:
-                r_mode = None
+def _mass_refresh_item(item, source_queue):
+    time.sleep(3)
+    r_mode = item.get('r_mode') if isinstance(item, dict) else None
+    if not isinstance(item, dict):
+        # a bare ComicID
+        item = {'comicid': item, 'comicname': None, 'seriesyear': None}
 
-            if r_mode == 'updateissuedata':
-                logger.info('[MASS-REFRESH][WEEKLY-UPDATER] Now updating series data for %s (%s) [%s] ' % (item['comicname'], item['seriesyear'], item['comicid']))
-                mylar.GLOBAL_MESSAGES = {'status': 'success', 'comicname': item['comicname'], 'seriesyear': item['seriesyear'], 'comicid': item['comicid'], 'tables': 'both', 'message': 'Now refreshing %s (%s)' % (item['comicname'], item['seriesyear'])}
-                mylar.importer.updateissuedata(item['comicid'], item['comicname'], calledfrom=item['calledfrom'], serieslast_updated=item['serieslast_updated'])
-            elif r_mode == 'manualannual':
-                logger.info('[MASS-REFRESH][WEEKLY-UPDATER][AnnualID:%s] Now updating series data for %s (%s) [%s] ' % (item['manual_comicid'], item['comicname'], item['seriesyear'], item['comicid']))
-                mylar.GLOBAL_MESSAGES = {'status': 'success', 'comicname': item['comicname'], 'seriesyear': item['seriesyear'], 'comicid': item['comicid'], 'tables': 'both', 'message': 'Now refreshing %s (%s)' % (item['comicname'], item['seriesyear'])}
-                mylar.importer.manualAnnual(item['manual_comicid'], item['comicname'], comicyear=item['seriesyear'], comicid=item['comicid'], forceadd=True, serieslast_updated=item['serieslast_updated'])
-            else:
-                logger.info('[MASS-REFRESH][1/%s] Now refreshing %s (%s) [%s] ' % (queue.qsize()+1, item['comicname'], item['seriesyear'], item['comicid']))
-                mylar.GLOBAL_MESSAGES = {'status': 'success', 'comicname': item['comicname'], 'seriesyear': item['seriesyear'], 'comicid': item['comicid'], 'tables': 'both', 'message': 'Now refreshing %s (%s)' % (item['comicname'], item['seriesyear'])}
-                dbUpdate([item['comicid']], calledfrom='refresh')
-        else:
-            mylar.REFRESH_QUEUE.put('exit')
+    if r_mode == 'updateissuedata':
+        logger.info('[MASS-REFRESH][WEEKLY-UPDATER] Now updating series data for %s (%s) [%s] ' % (item.get('comicname'), item.get('seriesyear'), item['comicid']))
+        mylar.GLOBAL_MESSAGES = {'status': 'success', 'comicname': item.get('comicname'), 'seriesyear': item.get('seriesyear'), 'comicid': item['comicid'], 'tables': 'both', 'message': 'Now refreshing %s (%s)' % (item.get('comicname'), item.get('seriesyear'))}
+        mylar.importer.updateissuedata(item['comicid'], item.get('comicname'), calledfrom=item.get('calledfrom'), serieslast_updated=item.get('serieslast_updated'))
+    elif r_mode == 'manualannual':
+        logger.info('[MASS-REFRESH][WEEKLY-UPDATER][AnnualID:%s] Now updating series data for %s (%s) [%s] ' % (item['manual_comicid'], item.get('comicname'), item.get('seriesyear'), item['comicid']))
+        mylar.GLOBAL_MESSAGES = {'status': 'success', 'comicname': item.get('comicname'), 'seriesyear': item.get('seriesyear'), 'comicid': item['comicid'], 'tables': 'both', 'message': 'Now refreshing %s (%s)' % (item.get('comicname'), item.get('seriesyear'))}
+        mylar.importer.manualAnnual(item['manual_comicid'], item.get('comicname'), comicyear=item.get('seriesyear'), comicid=item['comicid'], forceadd=True, serieslast_updated=item.get('serieslast_updated'))
+    else:
+        logger.info('[MASS-REFRESH][1/%s] Now refreshing %s (%s) [%s] ' % (mylar.REFRESH_QUEUE.qsize()+1, item.get('comicname'), item.get('seriesyear'), item['comicid']))
+        mylar.GLOBAL_MESSAGES = {'status': 'success', 'comicname': item.get('comicname'), 'seriesyear': item.get('seriesyear'), 'comicid': item['comicid'], 'tables': 'both', 'message': 'Now refreshing %s (%s)' % (item.get('comicname'), item.get('seriesyear'))}
+        dbUpdate([item['comicid']], calledfrom='refresh')
+
+
+_mass_refresh_worker = None
+
+
+def mass_refresh_worker():
+    global _mass_refresh_worker
+    if _mass_refresh_worker is None:
+        from mylar.queues.utils import OnDemandWorker
+        _mass_refresh_worker = OnDemandWorker('mass-refresh', [mylar.REFRESH_QUEUE], _mass_refresh_item, thread_attr='MASS_REFRESH')
+    return _mass_refresh_worker
+
+
+def addvialist(queue):
+    """Kept for compatibility - process everything currently queued in this thread."""
+    from mylar.queues.utils import OnDemandWorker
+    OnDemandWorker('mass-refresh', [queue], _mass_refresh_item)._run()
     return False
 
 def dbUpdate(ComicIDList=None, calledfrom=None, sched=False):
@@ -168,7 +177,7 @@ def dbUpdate(ComicIDList=None, calledfrom=None, sched=False):
             if ComicID[:1] == "G":
                 mylar.importer.GCDimport(ComicID)
             else:
-                cchk = importer.addComictoDB(ComicID, mismatch)
+                cchk = mylar.importer.addComictoDB(ComicID, mismatch)
         else:
             if mylar.CONFIG.CV_ONETIMER == 1:
                 #if sched is True:
@@ -352,7 +361,7 @@ def dbUpdate(ComicIDList=None, calledfrom=None, sched=False):
                             except (RuntimeError, TypeError, ValueError, OSError) as e:
                                 logger.warn('Something is out of whack somewhere with the series: %s' % e)
                                 #if it's an annual (ie. deadpool-2011 ) on a refresh will throw index errors for some reason.
-                            except:
+                            except Exception:
                                 logger.warn('Unexpected Error: %s' % sys.exc_info()[0])
                                 raise
 
@@ -801,7 +810,7 @@ def weekly_update(ComicName, IssueNumber, CStatus, CID, weeknumber, year, altiss
                 cidissueid = CID['IssueID']
             else:
                 cidissueid = None
-        except:
+        except Exception:
             cidissueid = None
 
         logger.info('CStatus:' + str(CStatus))
@@ -1040,7 +1049,7 @@ def foundsearch(ComicID, IssueID, mode=None, down=None, provider=None, SARC=None
                 try:
                     newValue['weeknumber'] = chkit['weeknumber']
                     newValue['year'] = chkit['year']
-                except:
+                except Exception:
                     pass
 
             myDB.upsert("oneoffhistory", newValue, ctlVal)
@@ -1670,7 +1679,7 @@ def forceRescan(ComicID, archive=None, module=None, recheck=False):
                         writeit = False
                     else:
                         iss_id = reiss['IssueID']
-            except:
+            except Exception:
                 logger.warn(module + ' An error occured trying to get the relevant issue data. This is probably due to the series not having proper issue data.')
                 logger.warn(module + ' you should either Refresh the series, and/or submit an issue on github in regards to the series and the error.')
                 return
@@ -2170,7 +2179,7 @@ def watchlist_updater(calledfrom=None, sched=False):
             if row['ReleaseComicID'] is not None and all(['ComicID' not in row['ComicName'], row['Status'] != 'Loading', row['ComicName'] is not None]):
                 library[row['ReleaseComicID']] = {'comicid':     row['ComicID'],
                                                   'status':      row['Status']}
-        except:
+        except Exception:
             pass
 
     if len(popthecheck) > 0:

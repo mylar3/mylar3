@@ -38,7 +38,8 @@ def locg(pulldate=None,weeknumber=None,year=None):
                     weeknumber = weeknumber_new
 
         else:
-            if str(weeknumber).isdigit() and int(weeknumber) <= 52:
+            # %U runs 00-53 - week 53 exists in some years (eg. the last days of 2028)
+            if str(weeknumber).isdigit() and int(weeknumber) <= 53:
                 #already requesting week #
                 weeknumber = weeknumber
             else:
@@ -55,7 +56,7 @@ def locg(pulldate=None,weeknumber=None,year=None):
         logger.info(url)
 
         try:
-            r = requests.get(url, params=params, verify=True, headers={'User-Agent': mylar.USER_AGENT[:mylar.USER_AGENT.find('/')+7] + mylar.USER_AGENT[mylar.USER_AGENT.find('(')+1]})
+            r = requests.get(url, params=params, verify=True, timeout=(30, 90), headers={'User-Agent': mylar.USER_AGENT[:mylar.USER_AGENT.find('/')+7] + mylar.USER_AGENT[mylar.USER_AGENT.find('(')+1]})
         except requests.exceptions.RequestException as e:
             logger.warn('[PULL-LIST] Error encountered retrieving pull-list: %s' % (e,))
             mylar.BACKENDSTATUS_WS = 'down'
@@ -73,33 +74,49 @@ def locg(pulldate=None,weeknumber=None,year=None):
             mylar.BACKENDSTATUS_WS = 'down'
             return {'status': 'failure'}
         elif str(r.status_code) == '200':
-            data = r.json()
+            try:
+                data = r.json()
+            except ValueError:
+                # eg. a maintenance / error page served with a 200
+                logger.warn('[PULL-LIST] The pull-list provider returned something other than pull-list data for week %s, %s.' % (weeknumber, year))
+                mylar.BACKENDSTATUS_WS = 'down'
+                return {'status': 'failure'}
+            if not isinstance(data, list):
+                logger.warn('[PULL-LIST] Unexpected pull-list response for week %s, %s: %s' % (weeknumber, year, str(data)[:200]))
+                return {'status': 'failure'}
 
             mylar.BACKENDSTATUS_WS = 'up'
 
             logger.info('[WEEKLY-PULL] There are %s issues for week %s, %s' % (len(data), weeknumber, year))
             pull = []
 
+            skipped = 0
             for x in data:
+                if not isinstance(x, dict) or not x.get('series') or x.get('issue') is None:
+                    # one malformed entry shouldn't cost the whole week's list
+                    skipped += 1
+                    continue
                 #ignore specific publishers on a global scale here.
-                if ignored_publisher_check(x['publisher']):
+                if ignored_publisher_check(x.get('publisher')):
                     continue
 
                 pull.append({'series':     x['series'],
-                             'alias':      x['alias'],
-                             'issue':      x['issue'],
-                             'publisher':  x['publisher'],
-                             'shipdate':   x['shipdate'],
-                             'coverdate':  x['coverdate'],
-                             'comicid':    x['comicid'],
-                             'issueid':    x['issueid'],
-                             'weeknumber': x['weeknumber'],
-                             'annuallink': x['link'],
-                             'year':       x['year'],
-                             'volume':     x['volume'],
-                             'seriesyear': x['seriesyear'],
-                             'format':     x['type']})
-                shipdate = x['shipdate']
+                             'alias':      x.get('alias'),
+                             'issue':      str(x['issue']),
+                             'publisher':  x.get('publisher'),
+                             'shipdate':   x.get('shipdate'),
+                             'coverdate':  x.get('coverdate'),
+                             'comicid':    x.get('comicid'),
+                             'issueid':    x.get('issueid'),
+                             'weeknumber': x.get('weeknumber'),
+                             'annuallink': x.get('link'),
+                             'year':       x.get('year'),
+                             'volume':     x.get('volume'),
+                             'seriesyear': x.get('seriesyear'),
+                             'format':     x.get('type')})
+                shipdate = x.get('shipdate')
+            if skipped:
+                logger.warn('[PULL-LIST] Ignored %s malformed entries in the pull-list for week %s, %s.' % (skipped, weeknumber, year))
 
             myDB = db.DBConnection()
 
@@ -111,6 +128,20 @@ def locg(pulldate=None,weeknumber=None,year=None):
             if len(pull) == 0:
                 logger.warn('[PULL-LIST] Weekly pull for week %s, %s has no data. This is probably a back-end related error of some kind.' % (weeknumber, year))
                 return {'status': 'failure'}
+
+            # work out every row before the existing week is deleted, so a problem with one entry
+            # can't leave the week empty
+            cl_d = mylar.filechecker.FileChecker()
+            prepared = []
+            for x in pull:
+                try:
+                    cl_dyninfo = cl_d.dynamic_replace(x['series'])
+                    x['dynamic_name'] = re.sub(r'[\|\s]','', cl_dyninfo['mod_seriesname'].lower()).strip()
+                except Exception as e:
+                    logger.warn('[PULL-LIST] Ignoring pull-list entry %s #%s: %s' % (x['series'], x['issue'], e))
+                    continue
+                prepared.append(x)
+            pull = prepared
 
             logger.info('Re-creating pullist to ensure everything\'s fresh.')
             myDB.action('DELETE FROM weekly WHERE weeknumber=? AND year=?',[int(weeknumber), int(year)])
@@ -126,9 +157,7 @@ def locg(pulldate=None,weeknumber=None,year=None):
                 #if x['alias'] is not None:
                 #    comicname = x['alias']
 
-                cl_d = mylar.filechecker.FileChecker()
-                cl_dyninfo = cl_d.dynamic_replace(comicname)
-                dynamic_name = re.sub(r'[\|\s]','', cl_dyninfo['mod_seriesname'].lower()).strip()
+                dynamic_name = x['dynamic_name']
 
                 controlValueDict = {'DYNAMICNAME':   dynamic_name,
                                     'ISSUE':   re.sub('#', '', x['issue']).strip()}

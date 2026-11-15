@@ -84,12 +84,13 @@ class test_the_requires(object):
 
         with open(self.reqfile, 'r') as file:
             for line in file.readlines():
-                operator = [x for x in self.ops if x in line]
+                line = line.split('#')[0].strip()
+                operator = sorted([x for x in self.ops if x in line], key=line.find)
                 if operator:
-                    operator = ''.join(operator)
+                    operator = operator[0]
                     lf = line.find(operator)
                     module_name = line[:lf].strip()
-                    module_version = line[lf+len(operator):].strip()
+                    module_version = line[lf+len(operator):].split(',')[0].strip()
                     if module_name == 'requests[socks]':
                         self.mod_list['requests'] = module_version
                         module_name = 'PySocks'
@@ -541,6 +542,7 @@ def main():
         'http_password': mylar.CONFIG.HTTP_PASSWORD,
         'authentication': mylar.CONFIG.AUTHENTICATION,
         'login_timeout': mylar.CONFIG.LOGIN_TIMEOUT,
+        'csrf_protection': mylar.CONFIG.CSRF_PROTECTION,
         'cherrypy_logging': mylar.CONFIG.CHERRYPY_LOGGING,
         'opds_enable': mylar.CONFIG.OPDS_ENABLE,
         'opds_authentication': mylar.CONFIG.OPDS_AUTHENTICATION,

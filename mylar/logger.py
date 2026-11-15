@@ -24,7 +24,6 @@ import mylar
 from mylar import helpers
 import logging
 from logging import getLogger, WARN, ERROR, INFO, DEBUG, StreamHandler, Formatter, Handler
-from six import PY2
 
 #setup logger for non-english (this doesnt carry thru, so check here too)
 try:
@@ -126,7 +125,7 @@ if not LOG_LANG.startswith('en'):
         def log(message, level, *args, **kwargs):
             logger = logging.getLogger('mylar')
 
-            threadname = threading.currentThread().getName()
+            threadname = threading.current_thread().name
 
             # Get the frame data of the method that made the original logger call
             if len(inspect.stack()) > 2:
@@ -139,9 +138,6 @@ if not LOG_LANG.startswith('en'):
                 method = ""
                 lineno = ""
 
-            if PY2:
-                message = safe_unicode(message)
-                message = message.encode(mylar.SYS_ENCODING)
             if level != 'DEBUG' or mylar.LOG_LEVEL >= 2:
                 mylar.LOGLIST.insert(0, (helpers.now(), message, level, threadname))
                 if len(mylar.LOGLIST) > 2500:
@@ -180,13 +176,7 @@ if not LOG_LANG.startswith('en'):
 
     def safe_unicode(obj, *args):
         """ return the unicode representation of obj """
-        if not PY2:
-            return str(obj, *args)
-        try:
-            return str(obj, *args)
-        except UnicodeDecodeError:
-            ascii_text = str(obj).encode('string_escape')
-            return str(ascii_text)
+        return str(obj, *args)
 
 else:
     # Mylar logger
@@ -313,7 +303,7 @@ else:
             try:
                 message = "".join(traceback.format_exception(*exception_info))
                 logger.error("Uncaught exception: %s", message)
-            except:
+            except Exception:
                 pass
 
             # Original excepthook
@@ -337,7 +327,7 @@ else:
                         old_run(*args, **kwargs)
                     except (KeyboardInterrupt, SystemExit):
                         raise
-                    except:
+                    except Exception:
                         excepthook(*sys.exc_info())
                 self.run = new_run
 

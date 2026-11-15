@@ -29,6 +29,7 @@ import sqlite3
 import cherrypy
 import requests
 import threading
+import traceback
 
 import mylar
 from mylar import logger, filers, helpers, db, mb, cv, parseit, filechecker, search, updater, moveit, comicbookdb, series_metadata
@@ -47,34 +48,49 @@ def is_exists(comicid):
     else:
         return False
 
-def addvialist(seriesQueue, issueWantQueue):
-    while True:
-        if seriesQueue.qsize() >= 1:
-            time.sleep(3)
-            item = seriesQueue.get(True)
-            if item == 'exit':
-                break
-            if item['comicname'] is not None:
-                if item['seriesyear'] is not None:
-                    logger.info('[MASS-ADD][1/%s] Now adding %s (%s) [%s] ' % (seriesQueue.qsize()+1, item['comicname'], item['seriesyear'], item['comicid']))
-                    mylar.GLOBAL_MESSAGES = {'status': 'success', 'event': 'addbyid', 'comicname': item['comicname'], 'seriesyear': item['seriesyear'], 'comicid': item['comicid'], 'tables': 'None', 'message': 'Now adding %s (%s)' % (urllib.parse.unquote_plus(item['comicname']), item['seriesyear'])}
-                else:
-                    logger.info('[MASS-ADD][1/%s] Now adding %s [%s] ' % (seriesQueue.qsize()+1, item['comicname'], item['comicid']))
-                    mylar.GLOBAL_MESSAGES = {'status': 'success', 'event': 'addbyid', 'comicname': item['comicname'], 'seriesyear': item['seriesyear'], 'comicid': item['comicid'], 'tables': 'None', 'message': 'Now adding %s' % (urllib.parse.unquote_plus(item['comicname']))}
-            else:
-                logger.info('[MASS-ADD][1/%s] Now adding ComicID: %s ' % (seriesQueue.qsize()+1, item['comicid']))
-                mylar.GLOBAL_MESSAGES = {'status': 'success', 'event': 'addbyid', 'comicname': item['comicname'], 'seriesyear': item['seriesyear'], 'comicid': item['comicid'], 'tables': 'None', 'message': 'Now adding via ComicID %s' % (item['comicid'])}
-
-            if 'suppress_addall' in item.keys():
-                addComictoDB(item['comicid'], suppress_addall=item['suppress_addall'])
-            else:
-                addComictoDB(item['comicid'])
-        elif issueWantQueue.qsize() > 0:
-            time.sleep(1)
-            issueItem = issueWantQueue.get(True)
-            markIssueWantedById(issueItem)
+def _mass_add_item(item, source_queue):
+    if source_queue is mylar.ISSUE_WATCH_LIST:
+        time.sleep(1)
+        markIssueWantedById(item)
+        return
+    time.sleep(3)
+    comicname = item.get('comicname')
+    seriesyear = item.get('seriesyear')
+    remaining = mylar.ADD_LIST.qsize() + 1
+    if comicname is not None:
+        if seriesyear is not None:
+            logger.info('[MASS-ADD][1/%s] Now adding %s (%s) [%s] ' % (remaining, comicname, seriesyear, item['comicid']))
+            message = 'Now adding %s (%s)' % (urllib.parse.unquote_plus(comicname), seriesyear)
         else:
-            mylar.ADD_LIST.put('exit')
+            logger.info('[MASS-ADD][1/%s] Now adding %s [%s] ' % (remaining, comicname, item['comicid']))
+            message = 'Now adding %s' % urllib.parse.unquote_plus(comicname)
+    else:
+        logger.info('[MASS-ADD][1/%s] Now adding ComicID: %s ' % (remaining, item['comicid']))
+        message = 'Now adding via ComicID %s' % item['comicid']
+    mylar.GLOBAL_MESSAGES = {'status': 'success', 'event': 'addbyid', 'comicname': comicname, 'seriesyear': seriesyear, 'comicid': item['comicid'], 'tables': 'None', 'message': message}
+
+    if 'suppress_addall' in item:
+        addComictoDB(item['comicid'], suppress_addall=item['suppress_addall'])
+    else:
+        addComictoDB(item['comicid'])
+
+
+_mass_add_worker = None
+
+
+def mass_add_worker():
+    global _mass_add_worker
+    if _mass_add_worker is None:
+        from mylar.queues.utils import OnDemandWorker
+        # series are added before their deferred 'mark as wanted' issue requests
+        _mass_add_worker = OnDemandWorker('mass-add', [mylar.ADD_LIST, mylar.ISSUE_WATCH_LIST], _mass_add_item, thread_attr='MASS_ADD')
+    return _mass_add_worker
+
+
+def addvialist(seriesQueue, issueWantQueue):
+    """Kept for compatibility - process everything currently queued in this thread."""
+    from mylar.queues.utils import OnDemandWorker
+    OnDemandWorker('mass-add', [seriesQueue, issueWantQueue], _mass_add_item)._run()
     return False
 
 def markIssueWantedById(issueId):
@@ -113,7 +129,44 @@ def markIssueWantedById(issueId):
     logger.fdebug(f"Finished changing status of {comicname} [ID:{comicid}] issue #{issuenumber} to Wanted")
     
 
-def addComictoDB(comicid, mismatch=None, pullupd=None, imported=None, ogcname=None, calledfrom=None, annload=None, chkwant=None, issuechk=None, issuetype=None, latestissueinfo=None, csyear=None, fixed_type=None, suppress_addall=None):
+def addComictoDB(comicid, *args, **kwargs):
+    """Add or refresh a series.
+
+    The series is marked 'Loading' while this runs. If the run ends early (ComicVine unavailable,
+    folder can't be created, ...) or fails with an error, the series would otherwise stay 'Loading'
+    for good - and a Paused series would silently lose its paused state - so the previous status
+    is put back here."""
+    myDB = db.DBConnection()
+    before = myDB.selectone('SELECT Status FROM comics WHERE ComicID=?', [comicid]).fetchone()
+    previous_status = before['Status'] if before is not None else None
+    try:
+        return _addComictoDB(comicid, *args, **kwargs)
+    except Exception as e:
+        logger.error('[ADD-SERIES] Adding/refreshing ComicID %s failed: %s' % (comicid, e))
+        logger.error(traceback.format_exc())
+        return {'status': 'incomplete'}
+    finally:
+        _restore_series_status(myDB, comicid, previous_status)
+
+
+def _restore_series_status(myDB, comicid, previous_status):
+    try:
+        row = myDB.selectone('SELECT Status, ComicName FROM comics WHERE ComicID=?', [comicid]).fetchone()
+        if row is None or row['Status'] != 'Loading':
+            return
+        if previous_status in ('Active', 'Paused'):
+            restored = {'Status': previous_status}
+        else:
+            restored = {'Status': 'Active'}
+            if row['ComicName'] in (None, 'Comic ID: %s' % comicid):
+                restored['ComicName'] = 'Fetch failed, try refreshing. (%s)' % comicid
+        logger.warn('[ADD-SERIES] ComicID %s did not finish loading - setting status back to %s.' % (comicid, restored['Status']))
+        myDB.upsert('comics', restored, {'ComicID': comicid})
+    except Exception as e:
+        logger.warn('[ADD-SERIES] Unable to restore status for ComicID %s: %s' % (comicid, e))
+
+
+def _addComictoDB(comicid, mismatch=None, pullupd=None, imported=None, ogcname=None, calledfrom=None, annload=None, chkwant=None, issuechk=None, issuetype=None, latestissueinfo=None, csyear=None, fixed_type=None, suppress_addall=None):
     myDB = db.DBConnection()
 
     controlValueDict = {"ComicID":     comicid}
@@ -777,6 +830,14 @@ def GCDimport(gcomicid, pullupd=None, imported=None, ogcname=None):
     controlValueDict = {"ComicID":     gcdcomicid}
 
     comic = myDB.selectone('SELECT ComicName, ComicYear, Total, ComicPublished, ComicImage, ComicLocation, ComicPublisher FROM comics WHERE ComicID=?', [gcomicid]).fetchone()
+
+    if not comic:
+        logger.warn('Error fetching comic. ID for : ' + gcdcomicid)
+        newValueDict = {"ComicName":   "Fetch failed, try refreshing. (%s)" % (gcdcomicid),
+                "Status":   "Active"}
+        myDB.upsert("comics", newValueDict, controlValueDict)
+        return
+
     ComicName = comic[0]
     ComicYear = comic[1]
     ComicIssues = comic[2]
@@ -791,16 +852,6 @@ def GCDimport(gcomicid, pullupd=None, imported=None, ogcname=None):
 
     # we need to lookup the info for the requested ComicID in full now
     #comic = cv.getComic(comicid,'comic')
-
-    if not comic:
-        logger.warn('Error fetching comic. ID for : ' + gcdcomicid)
-        if dbcomic is None:
-            newValueDict = {"ComicName":   "Fetch failed, try refreshing. (%s)" % (gcdcomicid),
-                    "Status":   "Active"}
-        else:
-            newValueDict = {"Status":   "Active"}
-        myDB.upsert("comics", newValueDict, controlValueDict)
-        return
 
     #run the re-sortorder here in order to properly display the page
     if pullupd is None:
@@ -972,7 +1023,6 @@ def GCDimport(gcomicid, pullupd=None, imported=None, ogcname=None):
             if gcdinfo['gcdvariation'] == 'gcd':
                 #print ("gcd-variation accounted for.")
                 issdate = '0000-00-00'
-                int_issnum =  int (issis / 1000)
             break
         if 'nn' in str(gcdval['GCDIssue']):
             #no number detected - GN, TP or the like
@@ -1252,7 +1302,7 @@ def manualAnnual(manual_comicid=None, comicname=None, comicyear=None, comicid=No
                     break
                 try:
                     cleanname = firstval['Issue_Name'] #helpers.cleanName(firstval['Issue_Name'])
-                except:
+                except Exception:
                     cleanname = 'None'
 
                 if firstval['Store_Date'] == '0000-00-00':
@@ -1400,7 +1450,7 @@ def updateissuedata(comicid, comicname=None, issued=None, comicIssues=None, call
                 return {'status': 'failure'}
             try:
                 cleanname = firstval['Issue_Name'] #helpers.cleanName(firstval['Issue_Name'])
-            except:
+            except Exception:
                 cleanname = 'None'
             issid = str(firstval['Issue_ID'])
             issnum = firstval['Issue_Number']
@@ -1509,7 +1559,7 @@ def updateissuedata(comicid, comicname=None, issued=None, comicIssues=None, call
         #threshold is if it's within a month (<55 days) let's assume it's recent.
         try:
             c_date = datetime.date(int(latestdate[:4]), int(latestdate[5:7]), 1)
-        except:
+        except Exception:
             logger.error('Cannot determine Latest Date for given series. This is most likely due to an issue having a date of : 0000-00-00')
             latestdate = str(SeriesYear) + '-01-01'
             logger.error('Setting Latest Date to be ' + str(latestdate) + '. You should inform CV that the issue data is stale.')
@@ -1697,7 +1747,7 @@ def annual_check(ComicName, SeriesYear, comicid, issuetype, issuechk, annualslis
                                break
                             try:
                                 cleanname = firstval['Issue_Name'] #helpers.cleanName(firstval['Issue_Name'])
-                            except:
+                            except Exception:
                                 cleanname = 'None'
                             issid = str(firstval['Issue_ID'])
                             issnum = str(firstval['Issue_Number'])
@@ -1842,30 +1892,18 @@ def importer_thread(serieslist):
         logger.info(f'[MASS-ADD] Ignoring request to add {filtered_count} series already in queue')
         serieslist = filtered_list
 
-    threaded_call = True
-
-    list(map(mylar.ADD_LIST.put, serieslist))
-
-    try:
-        if mylar.MASS_ADD.is_alive():
-            logger.info('[MASS-ADD] MASS_ADD thread already running. Adding an additional %s items to existing queue' % len(serieslist))
-            threaded_call = False
-    except Exception:
-        pass
-
-    if threaded_call is True:
+    if mass_add_worker().submit(serieslist):
         logger.info('[MASS-ADD] MASS_ADD thread not started. Started & submitting.')
-        mylar.MASS_ADD = threading.Thread(target=addvialist, args=(mylar.ADD_LIST, mylar.ISSUE_WATCH_LIST), name="mass-add")
-        mylar.MASS_ADD.start()
-        if not mylar.MASS_ADD:
-            mylar.MASS_ADD.join(5)
+    else:
+        logger.info('[MASS-ADD] MASS_ADD thread already running. Adding an additional %s items to existing queue' % len(serieslist))
 
 def issue_watcher_thread(issuelist):
     # Issues to be watched in the future but are waiting for MASS_ADD to complete the serieslist backlog
     if type(issuelist) != list:
         issuelist = [issuelist]
 
-    list(map(mylar.ISSUE_WATCH_LIST.put, issuelist))
+    # the worker handles these once the series backlog ahead of them has been added
+    mass_add_worker().submit(issuelist, queue=mylar.ISSUE_WATCH_LIST)
 
 
 def refresh_thread(serieslist):
@@ -1875,20 +1913,11 @@ def refresh_thread(serieslist):
     if type(serieslist) != list:
         serieslist  = [(serieslist)]
 
-    threaded_call = True
+    # a refresh should always see the latest ComicVine data
+    for series in serieslist:
+        cv.invalidate_cache(series['comicid'] if isinstance(series, dict) else series)
 
-    list(map(mylar.REFRESH_QUEUE.put, serieslist))
-
-    try:
-        if mylar.MASS_REFRESH.is_alive():
-            logger.info('[MASS-REFRESH] MASS_REFRESH thread already running. Adding an additional %s items to existing queue' % len(serieslist))
-            threaded_call = False
-    except Exception:
-        pass
-
-    if threaded_call is True:
+    if updater.mass_refresh_worker().submit(serieslist):
         logger.info('[MASS-REFRESH] MASS_REFRESH thread not started. Started & submitting.')
-        mylar.MASS_REFRESH = threading.Thread(target=updater.addvialist, args=(mylar.REFRESH_QUEUE,), name="mass-refresh")
-        mylar.MASS_REFRESH.start()
-        if not mylar.MASS_REFRESH:
-            mylar.MASS_REFRESH.join(5)
+    else:
+        logger.info('[MASS-REFRESH] MASS_REFRESH thread already running. Adding an additional %s items to existing queue' % len(serieslist))

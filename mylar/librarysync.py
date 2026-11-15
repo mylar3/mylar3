@@ -61,16 +61,23 @@ def libraryScan(dir=None, append=False, ComicID=None, ComicName=None, cron=None,
             if any(files.lower().endswith('.' + x.lower()) for x in extensions):
                 comicpath = os.path.join(r, files)
                 if mylar.CONFIG.IMP_PATHS is True:
-                    if myDB.select("SELECT * FROM comics JOIN issues WHERE issues.Status='Downloaded' AND ComicLocation=? AND issues.Location=?", [r, files]):
+                    if myDB.select("SELECT issues.IssueID FROM comics JOIN issues ON issues.ComicID = comics.ComicID WHERE issues.Status='Downloaded' AND comics.ComicLocation=? AND issues.Location=?", [r, files]):
                         logger.info('Skipped known issue path: %s' % comicpath)
                         continue
 
                 comic = files
+                # set before parsing so an error below is recorded against the right file
+                unicode_comic_path = comicpath
                 if not os.path.exists(comicpath):
                     logger.fdebug(f'''Comic: {comic} doesn't actually exist - assuming it is a symlink to a nonexistant path.''')
                     continue
 
-                comicsize = os.path.getsize(comicpath)
+                try:
+                    comicsize = os.path.getsize(comicpath)
+                except OSError as e:
+                    # removed / unreadable while scanning - skip it rather than abort the whole scan
+                    logger.warn('[IMPORT] Unable to read %s: %s' % (comicpath, e))
+                    continue
                 logger.fdebug('Comic: ' + comic + ' [' + comicpath + '] - ' + str(comicsize) + ' bytes')
 
                 try:
@@ -106,9 +113,6 @@ def libraryScan(dir=None, append=False, ComicID=None, ComicName=None, cron=None,
                         logger.fdebug('[PARSED] FAILURE.')
                         continue
 
-                    # We need the unicode path to use for logging, inserting into database
-                    unicode_comic_path = comicpath
-
                     if results['parse_status'] == 'success':
                         comic_list.append({'ComicFilename':           comic,
                                            'ComicLocation':           comicpath,
@@ -136,7 +140,6 @@ def libraryScan(dir=None, append=False, ComicID=None, ComicName=None, cron=None,
                             cbz_retry +=1
 
                 except Exception as e:
-                    logger.info('bang')
                     utter_failure_list.append({'ComicFilename':           comic,
                                                'ComicLocation':           comicpath,
                                                'ComicSize':               comicsize,
@@ -288,7 +291,7 @@ def libraryScan(dir=None, append=False, ComicID=None, ComicName=None, cron=None,
                 logger.info('[IMPORT-CBZ} Attempting to read tags present in filename: ' + i['ComicLocation'])
                 try:
                     issueinfo = helpers.IssueDetails(i['ComicLocation'], justinfo=True)
-                except:
+                except Exception:
                     logger.fdebug('[IMPORT-CBZ] Unable to retrieve metadata - possibly doesn\'t exist. Ignoring meta-retrieval')
                     pass
                 else:
@@ -314,7 +317,7 @@ def libraryScan(dir=None, append=False, ComicID=None, ComicName=None, cron=None,
                         if issueinfo is not None:
                             try:
                                 issueyear = issueinfo['metadata']['year']
-                            except:
+                            except Exception:
                                 issueyear = None
 
                             #if the issue number is a non-numeric unicode string, this will screw up along with impID
@@ -329,7 +332,7 @@ def libraryScan(dir=None, append=False, ComicID=None, ComicName=None, cron=None,
                                     logger.info('Annual detected with no issue number present within metadata. Assuming year as issue.')
                                     try:
                                         issue_number = 'Annual ' + str(issueyear)
-                                    except:
+                                    except Exception:
                                         issue_number = 'Annual ' + i['parsed']['issue_year']
                                 else:
                                     logger.info('Annual detected with issue number present within metadata.')
@@ -343,11 +346,11 @@ def libraryScan(dir=None, append=False, ComicID=None, ComicName=None, cron=None,
 
                             try:
                                 issuetitle = issueinfo['metadata']['title']
-                            except:
+                            except Exception:
                                 issuetitle = None
                             try:
                                 issueyear = issueinfo['metadata']['year']
-                            except:
+                            except Exception:
                                 issueyear = None
                             try:
                                 issuevolume = str(issueinfo['metadata']['volume'])
@@ -358,7 +361,7 @@ def libraryScan(dir=None, append=False, ComicID=None, ComicName=None, cron=None,
                                     issuevolume = None
                                 else:
                                     logger.fdebug('[TRY]issue volume is: ' + str(issuevolume))
-                            except:
+                            except Exception:
                                 logger.fdebug('[EXCEPT]issue volume is: ' + str(issuevolume))
                                 issuevolume = None
 
@@ -631,6 +634,18 @@ def libraryScan(dir=None, append=False, ComicID=None, ComicName=None, cron=None,
 
 
 def scanLibrary(scan=None, queue=None):
+    """Scan the library and store the results. Always puts a result on the queue - the web request
+    that started the scan waits on it."""
+    try:
+        return _scanLibrary(scan, queue)
+    except Exception as e:
+        logger.error('[IMPORT] Unable to complete the import: %s' % e)
+        logger.error(traceback.format_exc())
+        mylar.IMPORT_STATUS = 'Failure'
+        return queue.put([{"somevalue": 'self.ie', "result": 'error'}])
+
+
+def _scanLibrary(scan=None, queue=None):
     mylar.IMPORT_FILES = 0
     mylar.IMPORT_PARSED_COUNT = 0
     valreturn = []
@@ -668,6 +683,9 @@ def scanLibrary(scan=None, queue=None):
                 for i in soma['CV_import_comicids']:
                     #we need to find the impid in the issueid_list as that holds the impid + other info
                     abc = [x for x in soma['issueid_list'] if x['issueid'] == i['IssueID']]
+                    if not abc:
+                        logger.warn('[IMPORT] No file information found for IssueID %s - skipping it.' % i['IssueID'])
+                        continue
                     ghi = abc[0]['importinfo']
 
                     nspace_dynamicname = re.sub(r'[\|\s]', '', ghi['dynamicname'].lower()).strip()                   

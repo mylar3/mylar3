@@ -61,7 +61,7 @@ class CDH_MAP(object):
         try:
             from requests.packages.urllib3 import disable_warnings
             disable_warnings()
-        except:
+        except Exception:
             pass
 
     def the_sequence(self):
@@ -127,7 +127,7 @@ class CDH_MAP(object):
         return final_dst
 
     def sendsab(self, params):
-        response = requests.get(self.sab_url, params=params, verify=False)
+        response = requests.get(self.sab_url, params=params, verify=mylar.CONFIG.SAB_VERIFY)
         response = response.json()
         return response
 

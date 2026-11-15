@@ -145,7 +145,7 @@ def IssueDetails(cbdb_id):
         issuet = resultit.find("a", {"class": "page_link"})  # gets the issue # portion
         try:
             issue = issuet.findNext(text=True)
-        except:
+        except Exception:
             print ("blank space - skipping")
             i += 1
             continue

@@ -278,12 +278,8 @@ def getVersion(ptv):
                 return {'current_version': current_version, 'current_version_name': current_version_name, 'branch': ptv['git_branch'], 'current_release_name': current_release_name}
             else:
                 logger.warn('No branch specified within config - will attempt to poll version from mylar')
-                try:
-                    branch = version.MYLAR_VERSION
-                    logger.info('Branch detected & set to : ' + branch)
-                except:
-                    branch = 'stable'
-                    logger.info('Unable to detect branch properly - set branch in config.ini, currently defaulting to : ' + branch)
+                branch = 'stable'
+                logger.info('Unable to detect branch properly - set branch in config.ini, currently defaulting to : ' + branch)
                 return {'current_version': current_version, 'current_version_name': current_version_name, 'branch': branch, 'current_release_name': current_release_name}
 
             logger.warn('Unable to determine which commit is currently being run. Defaulting to Stable branch.')

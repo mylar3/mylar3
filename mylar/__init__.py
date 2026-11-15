@@ -51,6 +51,7 @@ from mylar.queues import (
 )
 
 import mylar.config
+from mylar import maintenance, versioncheck
 
 #these are the globals that are runtime-based (ie. not config-valued at all)
 #they are referenced in other modules just as mylar.VARIABLE (instead of mylar.CONFIG.VARIABLE)
@@ -309,7 +310,7 @@ def initialize(config_file):
                 LOCAL_IP = s.getsockname()[0]
                 s.close()
                 logger.info('Successfully discovered local IP and locking it in as : ' + str(LOCAL_IP))
-            except:
+            except Exception:
                 logger.warn('Unable to determine local IP')
                 LOCAL_IP = CONFIG.HTTP_HOST
 
@@ -610,6 +611,13 @@ def start():
                 queue_schedule('jd2_queue', 'start')
                 mylar.JD2_QUEUE.put('startup')
 
+            if CONFIG.ENABLE_DDL is True:
+                try:
+                    from mylar.queues.ddl import recover_interrupted_downloads
+                    recover_interrupted_downloads()
+                except Exception as e:
+                    logger.warn('[DDL-RECOVERY] Unable to requeue interrupted downloads: %s' % e)
+
             helpers.latestdate_fix()
 
             if CONFIG.ALT_PULL == 2:
@@ -625,7 +633,7 @@ def start():
             try:
                 if SCHED_WEEKLY_LAST:
                     pass
-            except:
+            except Exception:
                 SCHED_WEEKLY_LAST = None
 
             weektimestamp = helpers.utctimestamp()
@@ -869,9 +877,12 @@ def dbcheck():
     c.execute('CREATE INDEX IF NOT EXISTS issues_id on issues(IssueID)')
     c.execute('CREATE INDEX IF NOT EXISTS comics_id on comics(ComicID)')
 
-    #might enable these at a later date.
-    #c.execute('''PRAGMA synchronous = EXTRA''')
-    #c.execute('''PRAGMA journal_mode = WAL''')
+    # WAL lets the web interface keep reading while background jobs write. It is not safe on network
+    # filesystems (NFS/SMB), so it can be turned off with db_wal_mode = False in config.ini.
+    try:
+        c.execute('PRAGMA journal_mode = %s' % ('WAL' if mylar.CONFIG.DB_WAL_MODE else 'DELETE'))
+    except sqlite3.OperationalError as e:
+        logger.warn('[DB] Unable to set journal mode: %s' % e)
 
     #add in the late players to the game....
 
@@ -1657,6 +1668,25 @@ def dbcheck():
             c.execute("UPDATE nzblog SET PROVIDER = 'DDL(GetComics)' WHERE PROVIDER = 'ddl'")
             c.execute("UPDATE rssdb SET site = 'DDL(GetComics)' WHERE site = 'DDL'")
             c.execute("UPDATE ddl_info SET site = 'DDL(GetComics)' WHERE site is NULL")
+
+    # indexes for the most common lookups (created last so any columns added above already exist)
+    db_indexes = [('issues_comicid', 'issues', 'ComicID'),
+                  ('issues_status', 'issues', 'Status'),
+                  ('annuals_comicid', 'annuals', 'ComicID'),
+                  ('annuals_issueid', 'annuals', 'IssueID'),
+                  ('storyarcs_storyarcid', 'storyarcs', 'StoryArcID'),
+                  ('storyarcs_issuearcid', 'storyarcs', 'IssueArcID'),
+                  ('storyarcs_issueid', 'storyarcs', 'IssueID'),
+                  ('nzblog_issueid', 'nzblog', 'IssueID'),
+                  ('snatched_issueid', 'snatched', 'IssueID'),
+                  ('upcoming_comicid', 'upcoming', 'ComicID'),
+                  ('weekly_week_year', 'weekly', 'weeknumber, year'),
+                  ('weekly_comicid', 'weekly', 'ComicID')]
+    for index_name, table, columns in db_indexes:
+        try:
+            c.execute('CREATE INDEX IF NOT EXISTS %s on %s(%s)' % (index_name, table, columns))
+        except sqlite3.OperationalError as e:
+            logger.warn('[DB-INDEX] Unable to create index %s on %s(%s): %s' % (index_name, table, columns, e))
 
     conn.commit()
     c.close()

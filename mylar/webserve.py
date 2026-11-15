@@ -45,7 +45,7 @@ import platform
 import urllib.request, urllib.parse, urllib.error
 import shutil
 import fnmatch
-import simplejson as simplejson
+import json as simplejson
 from operator import itemgetter
 
 import xml.etree.ElementTree as ET
@@ -188,6 +188,28 @@ class WebMaintenance(object):
         message = 'Shutting Down...'
         return serve_template(templatename="shutdown.html", title="Shutting Down", message=message, timer=5)
     shutdown.exposed = True
+
+
+def ddl_progress(row):
+    """Percent downloaded for a ddl_info row by the built-in downloader, or None when unknown."""
+    try:
+        if row['jd2_job_id']:
+            return None
+    except (IndexError, KeyError):
+        pass
+    if row['site'] and 'DDL' in row['site'] and row['link_type'] in ('GC-Mega', 'GC-Pixel', 'DDL-Ext'):
+        location = row['tmp_filename']
+    elif row['filename'] and mylar.CONFIG.DDL_LOCATION:
+        location = os.path.join(mylar.CONFIG.DDL_LOCATION, row['filename'])
+    else:
+        location = None
+    try:
+        remote = int(row['remote_filesize'] or 0)
+        if not location or remote <= 0 or not os.path.exists(location):
+            return None
+        return min(100, int(os.stat(location).st_size * 100 / remote))
+    except (TypeError, ValueError, OSError):
+        return None
 
 
 class WebInterface(object):
@@ -832,6 +854,8 @@ class WebInterface(object):
             filters = []
 
         myDB = db.DBConnection()
+        if sSortDir_0 not in ('asc', 'desc'):
+            sSortDir_0 = 'desc'
         sortcolumn = 'b.Int_IssueNumber %s' % sSortDir_0
         if iSortCol_0 == '1':
             sortcolumn = 'b.Int_IssueNumber %s' % sSortDir_0
@@ -954,6 +978,7 @@ class WebInterface(object):
             aName = []
             annualinfo = {}
             prevcomicid = None
+            previssdate = None
             start_date = None
             span = None
             for ann in sorted(annualslist, key=itemgetter('ReleaseComicID', 'ComicID', 'Int_IssueNumber', 'ReleaseDate'), reverse=False):
@@ -1239,7 +1264,7 @@ class WebInterface(object):
                 searchresults = mb.findComic(name, smode, issue)
                 searchline = {'findComic': True, 'name': name, 'mode': smode, 'issue': issue, 'search_type': 'want'}
             except TypeError as e:
-                logger.error('[%s] Unable to perform required one-off pull-list search for : [name: %s][issue: %s][mode: %s]' % (e, name, issue, mode))
+                logger.error('[%s] Unable to perform required one-off pull-list search for : [name: %s][issue: %s][mode: %s]' % (e, name, issue, smode))
                 return
         elif search_type == 'story_arc':
             try:
@@ -1627,27 +1652,23 @@ class WebInterface(object):
             arc_chk = myDB.select('SELECT * FROM storyarcs WHERE StoryArcID=?', [arcid])
         else:
             arc_chk = myDB.select('SELECT * FROM storyarcs WHERE CV_ArcID=?', [cvarcid])
-        if arc_chk is None:
+        # (select() returns a list - an arc that isn't in the db is an empty one, never None)
+        iss_arcids = []
+        if not arc_chk:
             if arcrefresh:
                 logger.warn(module + ' Unable to retrieve Story Arc ComicVine ID from the db. Unable to refresh Story Arc at this time. You probably have to delete/readd the story arc this one time for Refreshing to work properly.')
                 return
-            else:
-                logger.fdebug(module + ' No match in db based on ComicVine ID. Making sure and checking against Story Arc Name.')
-                arc_chk = myDB.select('SELECT * FROM storyarcs WHERE StoryArc=?', [storyarcname])
-                if arc_chk is None:
-                    logger.warn(module + ' ' + storyarcname + ' already exists on your Story Arc Watchlist!')
-                    raise cherrypy.HTTPRedirect("readlist")
         else:
+            # the arc is already here (refresh, re-adding it from search results, or adding issues via the api) - keep the
+            # existing IssueArcIDs so nothing that refers to them (searches, snatches, reading lists) loses track of its issue
+            for issarc in arc_chk:
+                iss_arcids.append({"IssueArcID":  issarc['IssueArcID'],
+                                   "IssueID":     issarc['IssueID'],
+                                   "Manual":      issarc['Manual']})
             if arcrefresh: #cvarcid must be present here as well..
                 logger.info(module + '[' + str(arcid) + '] Successfully found Story Arc ComicVine ID [4045-' + str(cvarcid) + '] within db. Preparing to refresh Story Arc.')
-                # we need to store the existing arc values that are in the db, so we don't create duplicate entries or mess up items.
-                iss_arcids = []
-                for issarc in arc_chk:
-                    iss_arcids.append({"IssueArcID":  issarc['IssueArcID'],
-                                       "IssueID":     issarc['IssueID'],
-                                       "Manual":      issarc['Manual']})
                 arcinfo = mb.storyarcinfo(cvarcid)
-                if len(arcinfo) > 1:
+                if arcinfo and len(arcinfo) > 1:
                     arclist = arcinfo['arclist']
                 else:
                     logger.warn(module + ' Unable to retrieve issue details at this time. Something is probably wrong.')
@@ -1680,7 +1701,7 @@ class WebInterface(object):
         logger.info('imageurl: %s' % imageurl)
         if imageurl and imageurl.startswith('http'):
             try:
-                r = requests.get(imageurl, params=None, stream=True, verify=mylar.CONFIG.CV_VERIFY, headers=mylar.CV_HEADERS)
+                r = requests.get(imageurl, params=None, stream=True, verify=mylar.CONFIG.CV_VERIFY, headers=mylar.CV_HEADERS, timeout=(30, 90))
             except Exception as e:
                 logger.warn('Unable to download image from CV URL link - possibly no arc picture is present: %s' % imageurl)
             else:
@@ -1704,12 +1725,17 @@ class WebInterface(object):
         arc_results = mylar.cv.getComic(comicid=None, rtype='issue', arcid=arcid, arclist=arclist)
         logger.fdebug('%s Arcresults: %s' % (module, arc_results))
         logger.fdebug('%s Arclist: %s' % (module, arclist))
+        if not arc_results:
+            logger.warn('%s Unable to retrieve issue details for %s from ComicVine at this time - nothing has been changed.' % (module, storyarcname))
+            return json.dumps({'status': 'failure', 'StoryArcName': storyarcname})
         if len(arc_results) > 0:
             issuedata = []
             if storyarcissues is None:
                 storyarcissues = len(arc_results['issuechoice'])
+            existing_arcids = set(r[0] for r in myDB.select('SELECT DISTINCT StoryArcID FROM storyarcs'))
+            used_issuearcids = set(r[0] for r in myDB.select('SELECT IssueArcID FROM storyarcs WHERE IssueArcID IS NOT NULL'))
             if arcid is None:
-                storyarcid = str(random.randint(1000,9999)) + str(storyarcissues)
+                storyarcid = helpers.unique_id(lambda: str(random.randint(1000,9999)) + str(storyarcissues), existing_arcids)
             else:
                 storyarcid = arcid
             n = 0
@@ -1749,7 +1775,7 @@ class WebInterface(object):
                 #don't recreate the st_issueid if it's a refresh and the issueid already exists (will create duplicates otherwise)
                 st_issueid = None
                 manual_mod = None
-                if arcrefresh:
+                if iss_arcids:
                     for aid in iss_arcids:
                         if aid['IssueID'] == issid:
                             st_issueid = aid['IssueArcID']
@@ -1757,7 +1783,9 @@ class WebInterface(object):
                             break
 
                 if st_issueid is None:
-                    st_issueid = str(storyarcid) + "_" + str(random.randint(1000,9999))
+                    # must be unique - other code (searches, post-processing, removing from the arc) looks issues up by it
+                    st_issueid = helpers.unique_id(lambda: str(storyarcid) + "_" + str(random.randint(1000,9999)), used_issuearcids)
+                used_issuearcids.add(st_issueid)
                 issnum = arcval['Issue_Number']
                 issdate = str(arcval['Issue_Date'])
                 digitaldate = str(arcval['Digital_Date'])
@@ -1775,7 +1803,11 @@ class WebInterface(object):
                         #last entry doesn't have a trailling '|'
                         roslen = arclist[findorder:]
                     rosre = re.sub(issid,'', roslen)
-                    readingorder = int(re.sub(r'[\,\|]','', rosre).strip())
+                    try:
+                        readingorder = int(re.sub(r'[\,\|]','', rosre).strip())
+                    except ValueError:
+                        logger.fdebug('%s Unable to read the reading order for IssueID %s from %s - leaving it unset.' % (module, issid, roslen))
+                        readingorder = 0
                 else:
                     readingorder = 0
                 logger.fdebug('[%s] issueid: %s - findorder#: %s' % (readingorder, issid, findorder))
@@ -1795,13 +1827,16 @@ class WebInterface(object):
                                   "Int_IssueNumber":    int_issnum,
                                   "Manual":             manual_mod})
                 n+=1
-            comicid_results = mylar.cv.getComic(comicid=None, rtype='comicyears', comicidlist=cidlist)
+            comicid_results = mylar.cv.getComic(comicid=None, rtype='comicyears', comicidlist=cidlist) or []
             logger.fdebug('%s Initiating issue updating - just the info' % module)
 
             for AD in issuedata:
                 seriesYear = 'None'
                 issuePublisher = 'None'
                 seriesVolume = 'None'
+                # reset per issue - otherwise an issue whose series isn't in the CV response would raise, or inherit the previous issue's values
+                bookType = None
+                seriesAliases = None
 
                 if AD['IssueName'] is None:
                     IssueName = 'None'
@@ -2142,7 +2177,7 @@ class WebInterface(object):
                         logger.fdebug('Attempting to remove the directory and contents of : ' + seriesdir)
                         try:
                             shutil.rmtree(seriesdir)
-                        except:
+                        except Exception:
                             logger.warn('Unable to remove directory after removing series from Mylar.')
                         else:
                             logger.info('Successfully removed directory: %s' % (seriesdir))
@@ -2392,7 +2427,7 @@ class WebInterface(object):
                             new_tier_date = datetime.datetime.strftime(dt, '%Y-%m-%d')
                             date_added = new_tier_date #tier = "1st [%s]" % mi['DateAdded']
                             tier2_cnt +=1
-                    except:
+                    except Exception:
                         date_added = mylar.SEARCH_TIER_DATE #"1st [%s]" % mi['DateAdded']
                         tier2_cnt +=1
 
@@ -2522,7 +2557,7 @@ class WebInterface(object):
             try:
                 Provider_sql = '%' + ps['Provider'] + '%'
                 chk_the_log = myDB.selectone('SELECT * FROM nzblog WHERE IssueID=? OR IssueID=? AND Provider like (?)', [IssueID, 'S'+IssueID, Provider_sql]).fetchone()
-            except:
+            except Exception:
                 logger.warn('Unable to locate provider reference for attempted Retry. Will see if I can just get the last attempted download.')
                 chk_the_log = myDB.selectone('SELECT * FROM nzblog WHERE IssueID=? and Provider != "CBT" and Provider != "KAT"', [IssueID]).fetchone()
 
@@ -2801,7 +2836,7 @@ class WebInterface(object):
             IssueDate = pullinfo
             try:
                 SeriesYear = IssueDate[:4]
-            except:
+            except Exception:
                 SeriesYear == now.year
             if Publisher == 'COMICS': Publisher = None
             moduletype = '[PULL-LIST]'
@@ -3178,7 +3213,7 @@ class WebInterface(object):
                                     weekit['HASH'] = ''.join(snatchit)
                                 else:
                                     weekit['HASH'] = None
-                            except:
+                            except Exception:
                                 weekit['HASH'] = None
                             endresults.append(weekit)
                         weeklyresults = endresults
@@ -3560,7 +3595,7 @@ class WebInterface(object):
                         tier = '1st [%s]' % row['DateAdded']
                         if sSearch.lower() in tier.lower():
                             matched = True
-                except:
+                except Exception:
                     tier = '1st [%s]' % row['DateAdded']
                     if sSearch.lower() in tier.lower():
                         matched = True
@@ -3628,7 +3663,7 @@ class WebInterface(object):
                             tier = '1st [%s]' % ark['dateadded']
                             if sSearch.lower() in tier.lower():
                                 matched = True
-                    except:
+                    except Exception:
                         tier = '1st [%s]' % ark['dateadded']
                         if sSearch.lower() in tier.lower():
                             matched = True
@@ -3793,6 +3828,16 @@ class WebInterface(object):
 
             myDB.action("DELETE FROM ddl_info WHERE status = 'Queued'")
             return json.dumps({'status': True, 'message': 'Successfully cleared %s items from the Queue' % countchk})
+
+        if mode == 'clear_completed':
+            # Only removes the queue/history rows - downloaded files on disk are left untouched.
+            chk = myDB.selectone("SELECT count(*) AS count FROM ddl_info WHERE status = 'Completed'").fetchone()
+            countchk = chk['count'] if chk else 0
+            if countchk == 0:
+                return json.dumps({'status': True, 'message': 'There were no completed items to clear'})
+            myDB.action("DELETE FROM ddl_info WHERE status = 'Completed'")
+            logger.info('[DDL-CLEAR-COMPLETED] Removed %s completed item(s) from the DDL queue list' % countchk)
+            return json.dumps({'status': True, 'message': 'Successfully cleared %s completed items from the Queue' % countchk})
 
         if id is None:
             items = myDB.select("SELECT * FROM ddl_info WHERE status = 'Queued' ORDER BY updated_date DESC")
@@ -4104,6 +4149,17 @@ class WebInterface(object):
 
             #logger.info('o_info: %s' % (resultlist))
 
+        if type(resultlist) is not str:
+            # several downloads can run at once - show live progress on each of them
+            active = {}
+            for row in myDB.select("SELECT * FROM ddl_info WHERE status = 'Downloading'"):
+                pct = ddl_progress(row)
+                if pct is not None:
+                    active[row['id']] = '%s%%' % pct
+            for row in resultlist:
+                if row['queueid'] in active and row['status'] == 'Downloading':
+                    row['progress'] = active[row['queueid']]
+
         if sSearch == "" or sSearch == None:
             filtered = resultlist[::]
         else:
@@ -4208,7 +4264,7 @@ class WebInterface(object):
                     else:
                         ff = mylar.filers.FileHandlers(ComicID=cid)
                         secondary_folders = ff.secondary_folders(comicdir)
-            except:
+            except Exception:
                 pass
 
             for root, dirnames, filenames in os.walk(comicdir):
@@ -4335,7 +4391,7 @@ class WebInterface(object):
             if mode == 'pause':
                 try:
                     mylar.SCHED.pause_job(jobid)
-                except:
+                except Exception:
                     pass
                 logger.info('[%s] Paused scheduled runtime.' % job)
                 ctrl = {'JobName': job}
@@ -4359,7 +4415,7 @@ class WebInterface(object):
             elif mode == 'resume':
                 try:
                     mylar.SCHED.resume_job(jobid)
-                except:
+                except Exception:
                      pass
                 logger.info('[%s] Resumed scheduled runtime.' % job)
                 ctrl = {'JobName': job}
@@ -4880,7 +4936,7 @@ class WebInterface(object):
             spanyears = helpers.spantheyears(StoryArcID)
             sdir = helpers.arcformat(StoryArcName, spanyears, arcpub)
 
-        except:
+        except Exception:
             cvarcid = None
             sdir = mylar.CONFIG.GRABBAG_DIR
 
@@ -4904,7 +4960,7 @@ class WebInterface(object):
             if not os.path.exists(storyarc_imagepath):
                 try:
                     os.mkdir(storyarc_imagepath)
-                except:
+                except Exception:
                     logger.warn('Unable to create storyarc image directory @ %s' % storyarc_imagepath)
 
             if os.path.exists(storyarc_imagepath):
@@ -5040,7 +5096,7 @@ class WebInterface(object):
                         #reading_seq = oldreading_seq
                     else:
                         #valid_readingorder
-                        if valid_readingorder < old_reading_seq:
+                        if valid_readingorder < oldreading_seq:
                             reading_seq = int(rc['ReadingOrder'])
                         else:
                             reading_seq = oldreading_seq +1
@@ -5118,7 +5174,9 @@ class WebInterface(object):
                     read.addtoreadlist()
                 elif action == 'Read':
                     logger.fdebug("Marking %s #%s as %s" % (comicname, mi['Issue_Number'], action))
-                    markasRead(IssueID)
+                    # markasRead toggles Read/Added, so leave already-read issues alone
+                    if mi['Status'] != 'Read':
+                        self.markasRead(IssueID)
                 elif action == 'Added':
                     logger.fdebug("Marking %s #%s as %s" % (comicname, mi['Issue_Number'], action))
                     read = readinglist.Readinglist(IssueID=IssueID)
@@ -5143,7 +5201,7 @@ class WebInterface(object):
             myDB.action('DELETE from readlist WHERE IssueID=?', [IssueID])
             logger.info("[DELETE-READ-ISSUE] Removed " + str(IssueID) + " from Reading List")
         elif StoryArcID:
-            logger.info('[DELETE-ARC] Removing ' + ArcName + ' from your Story Arc Watchlist')
+            logger.info('[DELETE-ARC] Removing %s from your Story Arc Watchlist' % (ArcName or StoryArcID))
             myDB.action('DELETE from storyarcs WHERE StoryArcID=?', [StoryArcID])
             #ArcName should be an optional flag so that it doesn't remove arcs that have identical naming (ie. Secret Wars)
             if delete_type:
@@ -5152,9 +5210,10 @@ class WebInterface(object):
                     myDB.action('DELETE from storyarcs WHERE StoryArc=?', [ArcName])
                 else:
                     logger.warn('[DELETE-STRAGGLERS-OPTION] No ArcName provided - just deleting by Story Arc ID')
-            stid = 'S' + str(StoryArcID) + '_%'
+            # '_' is a LIKE wildcard - escape it, or removing arc 123 would also clear the history of arc 1234, 1235, ...
+            stid = 'S' + str(StoryArcID).replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '\\_%'
             #delete from the nzblog so it will always find the most current downloads. Nzblog has issueid, but starts with ArcID
-            myDB.action('DELETE from nzblog WHERE IssueID LIKE ?', [stid])
+            myDB.action("DELETE from nzblog WHERE IssueID LIKE ? ESCAPE '\\'", [stid])
             logger.info("[DELETE-ARC] Removed " + str(StoryArcID) + " from Story Arcs.")
         elif IssueArcID:
             if manual == 'added':
@@ -5187,22 +5246,31 @@ class WebInterface(object):
         from xml.dom.minidom import parseString, Element
         myDB = db.DBConnection()
 
-        file = open(filename)
-        data = file.read()
-        file.close()
-
-        dom = parseString(data)
-        # of results
-        storyarc = dom.getElementsByTagName('Name')[0].firstChild.wholeText
+        try:
+            with open(filename, encoding='utf-8-sig') as file:
+                data = file.read()
+            dom = parseString(data)
+            name_nodes = dom.getElementsByTagName('Name')
+            storyarc = name_nodes[0].firstChild.wholeText if name_nodes and name_nodes[0].firstChild else None
+        except Exception as e:
+            logger.warn('[READLIST-IMPORT] Unable to read reading list %s: %s' % (filename, e))
+            return
+        if not storyarc:
+            logger.warn('[READLIST-IMPORT] %s has no <Name> for the reading list - not importing it.' % filename)
+            return
         tracks = dom.getElementsByTagName('Book')
         i = 1
         node = dom.documentElement
         logger.fdebug("there are " + str(len(tracks)) + " issues in the story-arc: " + str(storyarc))
         #generate a random number for the ID, and tack on the total issue count to the end as a str :)
-        storyarcid = str(random.randint(1000, 9999)) + str(len(tracks))
+        existing_arcids = set(r[0] for r in myDB.select('SELECT DISTINCT StoryArcID FROM storyarcs'))
+        used_issuearcids = set(r[0] for r in myDB.select('SELECT IssueArcID FROM storyarcs WHERE IssueArcID IS NOT NULL'))
+        storyarcid = helpers.unique_id(lambda: str(random.randint(1000, 9999)) + str(len(tracks)), existing_arcids)
         i = 1
         for book_element in tracks:
-            st_issueid = str(storyarcid) + "_" + str(random.randint(1000, 9999))
+            # rows are keyed on IssueArcID here - a repeated id would overwrite another book in the list
+            st_issueid = helpers.unique_id(lambda: str(storyarcid) + "_" + str(random.randint(1000, 9999)), used_issuearcids)
+            used_issuearcids.add(st_issueid)
             comicname = book_element.getAttribute('Series')
             logger.fdebug("comic: " + comicname)
             comicnumber = book_element.getAttribute('Number')
@@ -5235,7 +5303,6 @@ class WebInterface(object):
         else:
             AMS = []
             for Arc_MS in Arc_MultipleSeries:
-                print(Arc_MS)
                 #the purpose of this loop is to loop through the multiple entries, pulling out the lowest & highest issue numbers
                 #along with the publication years in order to help the auto-detector attempt to figure out what the series is on CV.
                 #.schema storyarcs
@@ -5282,7 +5349,7 @@ class WebInterface(object):
         else:
             logger.fdebug('Detected series that occur only once in the Reading List.')
             for AI in Arc_Issues:
-                logger.fdebug('Detected ' + AI['ComicName'] + ' (' + AI['SeriesYear'] + ') #' + AI['IssueNumber'])
+                logger.fdebug('Detected %s (%s) #%s' % (AI['ComicName'], AI['SeriesYear'], AI['IssueNumber']))
                 AMS.append({"StoryArcID":  AI['StoryArcID'],
                             "ComicName":   AI['ComicName'],
                             "SeriesYear":  AI['SeriesYear'],
@@ -5364,7 +5431,7 @@ class WebInterface(object):
         else:
             ArcWatch = myDB.select("SELECT * FROM storyarcs")
 
-        if ArcWatch is None:
+        if not ArcWatch:
             logger.info("No Story Arcs to search")
         else:
             #cycle through the story arcs here for matches on the watchlist
@@ -5420,332 +5487,344 @@ class WebInterface(object):
             sarc_title = None
             showonreadlist = 1 # 0 won't show storyarcissues on storyarcs main page, 1 will show
             for arc in ArcWatch:
+                try:
 
-                newStatus = 'Skipped'
+                    newStatus = 'Skipped'
 
-                if arc['Manual'] == 'deleted':
-                    continue
+                    if arc['Manual'] == 'deleted':
+                        continue
 
-                sarc_title = arc['StoryArc']
-                logger.fdebug('[%s] %s : %s' % (arc['StoryArc'], arc['ComicName'], arc['IssueNumber']))
+                    sarc_title = arc['StoryArc']
+                    logger.fdebug('[%s] %s : %s' % (arc['StoryArc'], arc['ComicName'], arc['IssueNumber']))
 
-                matcheroso = "no"
+                    matcheroso = "no"
 
-                # First try matching by IDs in the existing DB
-                if mylar.CONFIG.ANNUALS_ON:
-                    comics_by_id = myDB.select(
-                        "SELECT c.comicid, comicyear, comiclocation, issueid, True as match_annual \
-                            FROM comics c LEFT JOIN annuals a ON c.comicid=a.comicid \
-                            WHERE a.releasecomicid=? AND a.issueid=? \
-                        UNION SELECT c.comicid, comicyear, comiclocation, issueid, False as match_annual \
-                            FROM comics c LEFT JOIN issues i ON c.comicid=i.comicid \
-                            WHERE c.comicid=? AND i.issueid=?",
-                        [arc['ComicID'], arc['IssueID'], arc['ComicID'], arc['IssueID']]
-                    )
-                else:
-                    comics_by_id = myDB.select(
-                        "SELECT c.comicid, comicyear, comiclocation, issueid, False as match_annual \
-                            FROM comics c LEFT JOIN issues i ON c.comicid=i.comicid \
-                            WHERE c.comicid=? AND i.issueid=?",
-                        [arc['ComicID'], arc['IssueID']]
-                    )
-                if comics_by_id:
-                    if len(comics_by_id) > 1:
-                        # If we find more than one issue, log a warning but continue, using the first result
-                        logger.warn("found more than one copy of issue %s, likely because it is added both via annual integration and independently" % (arc['IssueID']))
-                    comic_by_id = comics_by_id[0]
-                    arc_match.append({
-                        "match_storyarc":          arc['StoryArc'],
-                        "match_annual":            comic_by_id['match_annual'],
-                        "match_name":              arc['ComicName'],
-                        "match_id":                comic_by_id['comicid'],
-                        "match_issueid":           comic_by_id['issueid'],
-                        "match_issue":             arc['IssueNumber'],
-                        "match_issuearcid":        arc['IssueArcID'],
-                        "match_seriesyear":        comic_by_id['comicyear'],
-                        "match_readingorder":      arc['ReadingOrder'],
-                        "match_filedirectory":     comic_by_id['comiclocation'],   #series directory path
-                        "destination_location":    dstloc})                  #path to given storyarc / grab-bag directory
-                    # Since we found the result by id, we can continue to the next issue
-                    continue
-
-                # If we fail to find the comic by ID, fall back to looking by name
-                dyn_name = arc['DynamicComicName']
-                dyn_name = re.sub(r'[\|\s]','', dyn_name.lower()).strip()
-                if mylar.CONFIG.ANNUALS_ON:
-                    dyn_name = re.sub('2021annual', '', dyn_name).strip()
-                    dyn_name = re.sub('annual', '', dyn_name).strip()
-                comics = myDB.select("SELECT * FROM comics WHERE DynamicComicName IN (?) COLLATE NOCASE",[dyn_name])
-
-                for comic in comics:
-                    mod_watch = comic['DynamicComicName'] #is from the comics db
-                    mod_watch = re.sub(r'[\|\s]','', mod_watch.lower()).strip()
+                    # First try matching by IDs in the existing DB
                     if mylar.CONFIG.ANNUALS_ON:
-                        tmp_chkr = re.sub(r'[\|\s]', '', re.sub('2021annual', '', mod_watch)).strip()
-                        mod_watch = re.sub(r'[\|\s]', '', re.sub('annual', '', tmp_chkr)).strip()
-                    logger.fdebug('mod_watch: %s' % re.sub(r'[\|\s]', '', mod_watch.lower()).strip())
-                    if mod_watch == dyn_name:
-                        logger.fdebug("initial name match - confirming issue # is present in series")
-                        if comic['ComicID'][:1] == 'G':
-                            # if it's a multi-volume series, it's decimalized - let's get rid of the decimal.
-                            GCDissue, whocares = helpers.decimal_issue(arc['IssueNumber'])
-                            GCDissue = int(GCDissue) / 1000
-                            if '.' not in str(GCDissue):
-                                GCDissue = '%s.00' % GCDissue
-                            logger.fdebug("issue converted to %s" % GCDissue)
-                            isschk = myDB.selectone("SELECT * FROM issues WHERE Issue_Number=? AND ComicID=?", [str(GCDissue), comic['ComicID']]).fetchone()
-                        else:
-                            issue_int = helpers.issue_number_parser(arc['IssueNumber']).asInt
-                            logger.fdebug('int_issue = %s' % issue_int)
-                            if mylar.CONFIG.ANNUALS_ON and 'annual' in arc['ComicName'].lower():
-                                logger.fdebug('annual checking: %s -- %s' % (issue_int, comic['ComicID']))
-                                isschk = myDB.select("SELECT ComicID, IssueID, IssueDate, ReleaseDate, ReleaseComicName FROM annuals WHERE Int_IssueNumber=? AND ComicID=?", [issue_int, comic['ComicID']])
-                                match_annual = True
+                        comics_by_id = myDB.select(
+                            "SELECT c.comicid, comicyear, comiclocation, issueid, True as match_annual \
+                                FROM comics c LEFT JOIN annuals a ON c.comicid=a.comicid \
+                                WHERE a.releasecomicid=? AND a.issueid=? \
+                            UNION SELECT c.comicid, comicyear, comiclocation, issueid, False as match_annual \
+                                FROM comics c LEFT JOIN issues i ON c.comicid=i.comicid \
+                                WHERE c.comicid=? AND i.issueid=?",
+                            [arc['ComicID'], arc['IssueID'], arc['ComicID'], arc['IssueID']]
+                        )
+                    else:
+                        comics_by_id = myDB.select(
+                            "SELECT c.comicid, comicyear, comiclocation, issueid, False as match_annual \
+                                FROM comics c LEFT JOIN issues i ON c.comicid=i.comicid \
+                                WHERE c.comicid=? AND i.issueid=?",
+                            [arc['ComicID'], arc['IssueID']]
+                        )
+                    if comics_by_id:
+                        if len(comics_by_id) > 1:
+                            # If we find more than one issue, log a warning but continue, using the first result
+                            logger.warn("found more than one copy of issue %s, likely because it is added both via annual integration and independently" % (arc['IssueID']))
+                        comic_by_id = comics_by_id[0]
+                        arc_match.append({
+                            "match_storyarc":          arc['StoryArc'],
+                            "match_annual":            comic_by_id['match_annual'],
+                            "match_name":              arc['ComicName'],
+                            "match_id":                comic_by_id['comicid'],
+                            "match_issueid":           comic_by_id['issueid'],
+                            "match_issue":             arc['IssueNumber'],
+                            "match_issuearcid":        arc['IssueArcID'],
+                            "match_seriesyear":        comic_by_id['comicyear'],
+                            "match_readingorder":      arc['ReadingOrder'],
+                            "match_filedirectory":     comic_by_id['comiclocation'],   #series directory path
+                            "destination_location":    dstloc})                  #path to given storyarc / grab-bag directory
+                        # Since we found the result by id, we can continue to the next issue
+                        continue
+
+                    # If we fail to find the comic by ID, fall back to looking by name
+                    dyn_name = arc['DynamicComicName'] or ''
+                    dyn_name = re.sub(r'[\|\s]','', dyn_name.lower()).strip()
+                    if mylar.CONFIG.ANNUALS_ON:
+                        dyn_name = re.sub('2021annual', '', dyn_name).strip()
+                        dyn_name = re.sub('annual', '', dyn_name).strip()
+                    comics = myDB.select("SELECT * FROM comics WHERE DynamicComicName IN (?) COLLATE NOCASE",[dyn_name])
+
+                    for comic in comics:
+                        mod_watch = comic['DynamicComicName'] #is from the comics db
+                        mod_watch = re.sub(r'[\|\s]','', mod_watch.lower()).strip()
+                        if mylar.CONFIG.ANNUALS_ON:
+                            tmp_chkr = re.sub(r'[\|\s]', '', re.sub('2021annual', '', mod_watch)).strip()
+                            mod_watch = re.sub(r'[\|\s]', '', re.sub('annual', '', tmp_chkr)).strip()
+                        logger.fdebug('mod_watch: %s' % re.sub(r'[\|\s]', '', mod_watch.lower()).strip())
+                        if mod_watch == dyn_name:
+                            logger.fdebug("initial name match - confirming issue # is present in series")
+                            if comic['ComicID'][:1] == 'G':
+                                # if it's a multi-volume series, it's decimalized - let's get rid of the decimal.
+                                GCDissue, whocares = helpers.decimal_issue(arc['IssueNumber'])
+                                GCDissue = int(GCDissue) / 1000
+                                if '.' not in str(GCDissue):
+                                    GCDissue = '%s.00' % GCDissue
+                                logger.fdebug("issue converted to %s" % GCDissue)
+                                isschk = myDB.selectone("SELECT * FROM issues WHERE Issue_Number=? AND ComicID=?", [str(GCDissue), comic['ComicID']]).fetchone()
                             else:
-                                isschk = myDB.select("SELECT ComicID, IssueID, IssueDate, ReleaseDate, ComicName FROM issues WHERE Int_IssueNumber=? AND ComicID=?", [issue_int, comic['ComicID']]) #AND STATUS !='Snatched'", [issue_int, comic['ComicID']]).fetchone()
-                                match_annual = False
-                        if isschk is None:
-                            logger.fdebug('We matched on name, but issue %s doesn\'t exist for %s' % (arc['IssueNumber'], comic['ComicName']))
-                        else:
-                            for isk in isschk:
-                                #this gets ugly - if the name matches and the issue, it could still be wrong series
-                                #use series year to break it down further.
-                                logger.fdebug('COMIC-comicyear: %s' % comic['ComicYear'])
-                                logger.fdebug('B4-ARC-seriesyear: %s' % arc['SeriesYear'])
-                                if any([arc['SeriesYear'] is None, arc['SeriesYear'] == 'None']):
-                                    vy = '2099-00-00'
+                                issue_int = helpers.issue_number_parser(arc['IssueNumber']).asInt
+                                logger.fdebug('int_issue = %s' % issue_int)
+                                if mylar.CONFIG.ANNUALS_ON and 'annual' in arc['ComicName'].lower():
+                                    logger.fdebug('annual checking: %s -- %s' % (issue_int, comic['ComicID']))
+                                    isschk = myDB.select("SELECT ComicID, IssueID, IssueDate, ReleaseDate, ReleaseComicName FROM annuals WHERE Int_IssueNumber=? AND ComicID=?", [issue_int, comic['ComicID']])
+                                    match_annual = True
+                                else:
+                                    isschk = myDB.select("SELECT ComicID, IssueID, IssueDate, ReleaseDate, ComicName FROM issues WHERE Int_IssueNumber=? AND ComicID=?", [issue_int, comic['ComicID']]) #AND STATUS !='Snatched'", [issue_int, comic['ComicID']]).fetchone()
+                                    match_annual = False
+                            if isschk is None:
+                                logger.fdebug('We matched on name, but issue %s doesn\'t exist for %s' % (arc['IssueNumber'], comic['ComicName']))
+                            else:
+                                for isk in isschk:
+                                    #this gets ugly - if the name matches and the issue, it could still be wrong series
+                                    #use series year to break it down further.
+                                    logger.fdebug('COMIC-comicyear: %s' % comic['ComicYear'])
+                                    logger.fdebug('B4-ARC-seriesyear: %s' % arc['SeriesYear'])
+                                    if any([arc['SeriesYear'] is None, arc['SeriesYear'] == 'None']):
+                                        vy = '2099-00-00'
+                                        if any([isk['IssueDate'] is None, isk['IssueDate'] == '0000-00-00']):
+                                            sy = isk['ReleaseDate']
+                                            if any([sy is None, sy == '0000-00-00']):
+                                                continue
+                                        else:
+                                            sy = isk['IssueDate']
+                                        if sy < vy:
+                                            v_seriesyear = sy
+                                        seriesyear = v_seriesyear
+                                        logger.fdebug('No Series year set. Discovered & set to %s' % seriesyear)
+                                    else:
+                                        seriesyear = arc['SeriesYear']
+                                    logger.fdebug('ARC-seriesyear: %s' % seriesyear)
+                                    logger.fdebug('[SAFETY-CHECK] Checking issue dates between arc & series to make sure we match the right volume')
+                                    if all([arc['IssueDate'] is not None, arc['IssueDate'] != '0000-00-00']):
+                                        tmpdate_chk = arc['IssueDate']
+                                    elif all([arc['ReleaseDate'] is not None, arc['ReleaseDate'] != '0000-00-00']):
+                                        tmpdate_chk = arc['ReleaseDate']
                                     if any([isk['IssueDate'] is None, isk['IssueDate'] == '0000-00-00']):
                                         sy = isk['ReleaseDate']
                                         if any([sy is None, sy == '0000-00-00']):
+                                            logger.fdebug('No valid dates present for %s %s [%s]' % (arc['ComicName'], arc['IssueNumber'], isk['ComicID']))
                                             continue
+                                        else:
+                                            iss_tmpchk = sy
                                     else:
-                                        sy = isk['IssueDate']
-                                    if sy < vy:
-                                        v_seriesyear = sy
-                                    seriesyear = v_seriesyear
-                                    logger.fdebug('No Series year set. Discovered & set to %s' % seriesyear)
-                                else:
-                                    seriesyear = arc['SeriesYear']
-                                logger.fdebug('ARC-seriesyear: %s' % seriesyear)
-                                logger.fdebug('[SAFETY-CHECK] Checking issue dates between arc & series to make sure we match the right volume')
-                                if all([arc['IssueDate'] is not None, arc['IssueDate'] != '0000-00-00']):
-                                    tmpdate_chk = arc['IssueDate']
-                                elif all([arc['ReleaseDate'] is not None, arc['ReleaseDate'] != '0000-00-00']):
-                                    tmpdate_chk = arc['ReleaseDate']
-                                if any([isk['IssueDate'] is None, isk['IssueDate'] == '0000-00-00']):
-                                    sy = isk['ReleaseDate']
-                                    if any([sy is None, sy == '0000-00-00']):
-                                        logger.fdebug('No valid dates present for %s %s [%s]' % (arc['ComicName'], arc['IssueNumber'], isk['ComicID']))
+                                        iss_tmpchk = isk['IssueDate']
+
+                                    if re.sub('-', '', tmpdate_chk).strip() != re.sub('-', '', iss_tmpchk).strip():
+                                        logger.fdebug('Issue Dates are different (issue:%s / arc:%s) - this is probably attempting to hit the wrong volume of the series. Ignoring this result.' % (tmpdate_chk, iss_tmpchk))
                                         continue
+                                    logger.fdebug('issue #: %s is present!' % arc['IssueNumber'])
+                                    logger.fdebug('Comicname: %s' % arc['ComicName'])
+                                    logger.fdebug('ComicID: %s [IssueID: %s]' % (isk['ComicID'], isk['IssueID']))
+                                    logger.fdebug('Issue: %s' % arc['IssueNumber'])
+                                    logger.fdebug('IssueArcID: %s' % arc['IssueArcID'])
+                                    #gather the matches now.
+                                    arc_match.append({
+                                        "match_storyarc":          arc['StoryArc'],
+                                        "match_annual":            match_annual,
+                                        "match_name":              arc['ComicName'],
+                                        "match_id":                isk['ComicID'],
+                                        "match_issueid":           isk['IssueID'],
+                                        "match_issue":             arc['IssueNumber'],
+                                        "match_issuearcid":        arc['IssueArcID'],
+                                        "match_seriesyear":        comic['ComicYear'],
+                                        "match_readingorder":      arc['ReadingOrder'],
+                                        "match_filedirectory":     comic['ComicLocation'],   #series directory path
+                                        "destination_location":    dstloc})                  #path to given storyarc / grab-bag directory
+                                    matcheroso = "yes"
+                                    break
+                        if matcheroso == "yes":
+                            break
+
+                    if matcheroso == "no":
+                        logger.fdebug('[NO WATCHLIST MATCH] Unable to find a match for %s :#%s' % (arc['ComicName'], arc['IssueNumber']))
+                        wantedlist.append({
+                             "ComicName":      arc['ComicName'],
+                             "IssueNumber":    arc['IssueNumber'],
+                             "IssueYear":      arc['IssueYear']})
+
+                    if filelist is not None and mylar.CONFIG.STORYARCDIR:
+                        logger.fdebug('[NO WATCHLIST MATCH] Checking against local Arc directory for given issue.')
+                        fn = 0
+                        valids = [x for x in filelist if re.sub(r'[\|\s]','', (x['dynamic_name'] or '').lower()).strip() == re.sub(r'[\|\s]','', (arc['DynamicComicName'] or '').lower()).strip()]
+                        logger.fdebug('valids: %s' % valids)
+                        if len(valids) > 0:
+                            for tmpfc in valids: #filelist:
+                                haveissue = "no"
+                                issuedupe = "no"
+                                temploc = tmpfc['issue_number']
+                                if temploc:
+                                    temploc = temploc.replace('_', ' ')
+                                else:
+                                    logger.debug('could not parse issue number: %r', tmpfc)                                
+                                fcdigit = helpers.issue_number_parser(arc['IssueNumber']).asInt
+                                int_iss = helpers.issue_number_parser(temploc).asInt
+                                if int_iss == fcdigit:
+                                    logger.fdebug('%s Issue #%s already present in StoryArc directory' % (arc['ComicName'], arc['IssueNumber']))
+                                    #update storyarcs db to reflect status.
+                                    rr_rename = False
+                                    if mylar.CONFIG.READ2FILENAME:
+                                        readorder = helpers.renamefile_readingorder(arc['ReadingOrder'])
+                                        if all([tmpfc['reading_order'] is not None, int(readorder) != int(tmpfc['reading_order']['reading_sequence'])]):
+                                            logger.warn('reading order sequence has changed for this issue from %s to %s' % (tmpfc['reading_order']['reading_sequence'], readorder))
+                                            rr_rename = True
+                                            dfilename = '%s-%s' % (readorder, tmpfc['reading_order']['filename'])
+                                        elif tmpfc['reading_order'] is None:
+                                            dfilename = '%s-%s' % (readorder, tmpfc['comicfilename'])
+                                        else:
+                                            dfilename = '%s-%s' % (readorder, tmpfc['reading_order']['filename'])
                                     else:
-                                        iss_tmpchk = sy
-                                else:
-                                    iss_tmpchk = isk['IssueDate']
+                                        dfilename = tmpfc['comicfilename']
 
-                                if re.sub('-', '', tmpdate_chk).strip() != re.sub('-', '', iss_tmpchk).strip():
-                                    logger.fdebug('Issue Dates are different (issue:%s / arc:%s) - this is probably attempting to hit the wrong volume of the series. Ignoring this result.' % (tmpdate_chk, iss_tmpchk))
-                                    continue
-                                logger.fdebug('issue #: %s is present!' % arc['IssueNumber'])
-                                logger.fdebug('Comicname: %s' % arc['ComicName'])
-                                logger.fdebug('ComicID: %s [IssueID: %s]' % (isk['ComicID'], isk['IssueID']))
-                                logger.fdebug('Issue: %s' % arc['IssueNumber'])
-                                logger.fdebug('IssueArcID: %s' % arc['IssueArcID'])
-                                #gather the matches now.
-                                arc_match.append({
-                                    "match_storyarc":          arc['StoryArc'],
-                                    "match_annual":            match_annual,
-                                    "match_name":              arc['ComicName'],
-                                    "match_id":                isk['ComicID'],
-                                    "match_issueid":           isk['IssueID'],
-                                    "match_issue":             arc['IssueNumber'],
-                                    "match_issuearcid":        arc['IssueArcID'],
-                                    "match_seriesyear":        comic['ComicYear'],
-                                    "match_readingorder":      arc['ReadingOrder'],
-                                    "match_filedirectory":     comic['ComicLocation'],   #series directory path
-                                    "destination_location":    dstloc})                  #path to given storyarc / grab-bag directory
-                                matcheroso = "yes"
-                                break
-                    if matcheroso == "yes":
-                        break
-
-                if matcheroso == "no":
-                    logger.fdebug('[NO WATCHLIST MATCH] Unable to find a match for %s :#%s' % (arc['ComicName'], arc['IssueNumber']))
-                    wantedlist.append({
-                         "ComicName":      arc['ComicName'],
-                         "IssueNumber":    arc['IssueNumber'],
-                         "IssueYear":      arc['IssueYear']})
-
-                if filelist is not None and mylar.CONFIG.STORYARCDIR:
-                    logger.fdebug('[NO WATCHLIST MATCH] Checking against local Arc directory for given issue.')
-                    fn = 0
-                    valids = [x for x in filelist if re.sub(r'[\|\s]','', x['dynamic_name'].lower()).strip() == re.sub(r'[\|\s]','', arc['DynamicComicName'].lower()).strip()]
-                    logger.fdebug('valids: %s' % valids)
-                    if len(valids) > 0:
-                        for tmpfc in valids: #filelist:
-                            haveissue = "no"
-                            issuedupe = "no"
-                            temploc = tmpfc['issue_number']
-                            if temploc:
-                                temploc = temploc.replace('_', ' ')
-                            else:
-                                logger.debug('could not parse issue number: %r', tmpfc)                                
-                            fcdigit = helpers.issue_number_parser(arc['IssueNumber']).asInt
-                            int_iss = helpers.issue_number_parser(temploc).asInt
-                            if int_iss == fcdigit:
-                                logger.fdebug('%s Issue #%s already present in StoryArc directory' % (arc['ComicName'], arc['IssueNumber']))
-                                #update storyarcs db to reflect status.
-                                rr_rename = False
-                                if mylar.CONFIG.READ2FILENAME:
-                                    readorder = helpers.renamefile_readingorder(arc['ReadingOrder'])
-                                    if all([tmpfc['reading_order'] is not None, int(readorder) != int(tmpfc['reading_order']['reading_sequence'])]):
-                                        logger.warn('reading order sequence has changed for this issue from %s to %s' % (tmpfc['reading_order']['reading_sequence'], readorder))
-                                        rr_rename = True
-                                        dfilename = '%s-%s' % (readorder, tmpfc['reading_order']['filename'])
-                                    elif tmpfc['reading_order'] is None:
-                                        dfilename = '%s-%s' % (readorder, tmpfc['comicfilename'])
+                                    if all([tmpfc['sub'] is not None, tmpfc['sub'] != 'None']):
+                                        loc_path = os.path.join(tmpfc['comiclocation'], tmpfc['sub'], dfilename)
                                     else:
-                                        dfilename = '%s-%s' % (readorder, tmpfc['reading_order']['filename'])
+                                        loc_path = os.path.join(tmpfc['comiclocation'], dfilename)
+
+                                    if rr_rename:
+                                        logger.fdebug('Now re-sequencing file to : %s' % dfilename)
+                                        os.rename(os.path.join(tmpfc['comiclocation'],tmpfc['comicfilename']), loc_path)
+
+                                    newStatus = 'Downloaded'
+                                    newVal = {"Status":   newStatus,
+                                              "Location": loc_path}    #dfilename}
+                                    ctrlVal = {"IssueArcID":  arc['IssueArcID']}
+                                    myDB.upsert("storyarcs", newVal, ctrlVal)
+                                    break
                                 else:
-                                    dfilename = tmpfc['comicfilename']
-
-                                if all([tmpfc['sub'] is not None, tmpfc['sub'] != 'None']):
-                                    loc_path = os.path.join(tmpfc['comiclocation'], tmpfc['sub'], dfilename)
-                                else:
-                                    loc_path = os.path.join(tmpfc['comiclocation'], dfilename)
-
-                                if rr_rename:
-                                    logger.fdebug('Now re-sequencing file to : %s' % dfilename)
-                                    os.rename(os.path.join(tmpfc['comiclocation'],tmpfc['comicfilename']), loc_path)
-
-                                newStatus = 'Downloaded'
-                                newVal = {"Status":   newStatus,
-                                          "Location": loc_path}    #dfilename}
+                                    newStatus = 'Skipped'
+                                fn+=1
+                            if newStatus == 'Skipped' and arc['Status'] in (None, '', 'Skipped', 'Downloaded'):
+                                # not in the arc directory: give new issues a status, and correct a 'Downloaded' issue whose file
+                                # is gone - but leave Wanted / Snatched / Failed etc. alone so a recheck doesn't undo them
+                                newVal = {"Status":   "Skipped"}
                                 ctrlVal = {"IssueArcID":  arc['IssueArcID']}
                                 myDB.upsert("storyarcs", newVal, ctrlVal)
-                                break
-                            else:
-                                newStatus = 'Skipped'
-                            fn+=1
-                        if newStatus == 'Skipped':
-                            #this will set all None Status' to Skipped (at least initially)
-                            newVal = {"Status":   "Skipped"}
-                            ctrlVal = {"IssueArcID":  arc['IssueArcID']}
-                            myDB.upsert("storyarcs", newVal, ctrlVal)
-                        continue
+                            continue
 
-                newVal = {"Status":   "Skipped"}
-                ctrlVal = {"IssueArcID":  arc['IssueArcID']}
-                myDB.upsert("storyarcs", newVal, ctrlVal)
+                    if arc['Status'] in (None, ''):
+                        #this will set all None Status' to Skipped (at least initially) - an existing status is left as it is
+                        newVal = {"Status":   "Skipped"}
+                        ctrlVal = {"IssueArcID":  arc['IssueArcID']}
+                        myDB.upsert("storyarcs", newVal, ctrlVal)
+                except Exception as e:
+                    logger.warn('[STORY-ARCS] Unable to check %s #%s in %s: %s' % (arc['ComicName'], arc['IssueNumber'], arc['StoryArc'], e))
+                    continue
 
             logger.fdebug('%s issues currently exist on your watchlist that are within this arc. Analyzing...' % len(arc_match))
             for m_arc in arc_match:
-                #now we cycle through the issues looking for a match.
-                if m_arc['match_annual']:
-                    issue = myDB.selectone("SELECT a.Issue_Number, a.Status, a.IssueID, a.ComicName, a.IssueDate, a.Location, b.readingorder FROM annuals AS a INNER JOIN storyarcs AS b ON a.releasecomicid = b.comicid where a.comicid=? and a.issue_number=? and a.issueid=?", [m_arc['match_id'], m_arc['match_issue'], m_arc['match_issueid']]).fetchone()
-                else:
-                    issue = myDB.selectone("SELECT a.Issue_Number, a.Status, a.IssueID, a.ComicName, a.IssueDate, a.Location, b.readingorder FROM issues AS a INNER JOIN storyarcs AS b ON a.comicid = b.comicid where a.comicid=? and a.issue_number=?", [m_arc['match_id'], m_arc['match_issue']]).fetchone()
-                if issue is None: pass
-                else:
-                    logger.fdebug('[m_arc:%s][%s]issue: %s ... %s' % (m_arc['match_id'], issue['IssueID'], issue['Issue_Number'], m_arc['match_issue']))
-                    if issue['Issue_Number'] == m_arc['match_issue']:
-                        logger.fdebug('We matched on %s for %s' % (issue['Issue_Number'], m_arc['match_name']))
-                        if issue['Status'] == 'Downloaded' or issue['Status'] == 'Archived' or issue['Status'] == 'Snatched':
-                            if showonreadlist:
-                                showctrlVal = {"IssueID":       issue['IssueID']}
-                                shownewVal = {"ComicName":      issue['ComicName'],
-                                              "Issue_Number":    issue['Issue_Number'],
-                                              "IssueDate":      issue['IssueDate'],
-                                              "SeriesYear":     m_arc['match_seriesyear'],
-                                              "ComicID":        m_arc['match_id']}
-                                myDB.upsert("readlist", shownewVal, showctrlVal)
+                try:
+                    #now we cycle through the issues looking for a match.
+                    if m_arc['match_annual']:
+                        issue = myDB.selectone("SELECT a.Issue_Number, a.Status, a.IssueID, a.ComicName, a.IssueDate, a.Location, b.readingorder FROM annuals AS a INNER JOIN storyarcs AS b ON a.releasecomicid = b.comicid where a.comicid=? and a.issue_number=? and a.issueid=?", [m_arc['match_id'], m_arc['match_issue'], m_arc['match_issueid']]).fetchone()
+                    else:
+                        issue = myDB.selectone("SELECT a.Issue_Number, a.Status, a.IssueID, a.ComicName, a.IssueDate, a.Location, b.readingorder FROM issues AS a INNER JOIN storyarcs AS b ON a.comicid = b.comicid where a.comicid=? and a.issue_number=?", [m_arc['match_id'], m_arc['match_issue']]).fetchone()
+                    if issue is None: pass
+                    else:
+                        logger.fdebug('[m_arc:%s][%s]issue: %s ... %s' % (m_arc['match_id'], issue['IssueID'], issue['Issue_Number'], m_arc['match_issue']))
+                        if issue['Issue_Number'] == m_arc['match_issue']:
+                            logger.fdebug('We matched on %s for %s' % (issue['Issue_Number'], m_arc['match_name']))
+                            if issue['Status'] == 'Downloaded' or issue['Status'] == 'Archived' or issue['Status'] == 'Snatched':
+                                if showonreadlist:
+                                    showctrlVal = {"IssueID":       issue['IssueID']}
+                                    shownewVal = {"ComicName":      issue['ComicName'],
+                                                  "Issue_Number":    issue['Issue_Number'],
+                                                  "IssueDate":      issue['IssueDate'],
+                                                  "SeriesYear":     m_arc['match_seriesyear'],
+                                                  "ComicID":        m_arc['match_id']}
+                                    myDB.upsert("readlist", shownewVal, showctrlVal)
 
-                            logger.fdebug('Already have %s : #%s' % (issue['ComicName'], issue['Issue_Number']))
-                            if issue['Location'] is not None:
-                                issloc = os.path.join(m_arc['match_filedirectory'], issue['Location'])
-                            else:
-                                issloc = None
-                            location_path = issloc
-
-                            if issue['Status'] == 'Downloaded':
-                                #check multiple destination directory usage here.
-                                if not os.path.isfile(issloc):
-                                    try:
-                                        if all([mylar.CONFIG.MULTIPLE_DEST_DIRS is not None, mylar.CONFIG.MULTIPLE_DEST_DIRS != 'None']):
-                                            if os.path.exists(os.path.join(mylar.CONFIG.MULTIPLE_DEST_DIRS, os.path.basename(m_arc['match_filedirectory']))):
-                                                secondary_folders = os.path.join(mylar.CONFIG.MULTIPLE_DEST_DIRS, os.path.basename(m_arc['match_filedirectory']))
-                                            else:
-                                                ff = mylar.filers.FileHandlers(ComicID=m_arc['match_id'])
-                                                secondary_folders = ff.secondary_folders(m_arc['match_filedirectory'])
-
-                                            issloc = os.path.join(secondary_folders, issue['Location'])
-                                            if not os.path.isfile(issloc):
-                                                logger.warn('Source file cannot be located. Please do a Recheck for the specific series to ensure everything is correct.')
-                                                continue
-                                    except:
-                                        pass
-                                logger.fdebug('source location set to  : %s' % issloc)
-
-                                if all([mylar.CONFIG.STORYARCDIR, mylar.CONFIG.COPY2ARCDIR]):
-                                    logger.fdebug('Destination location set to  : %s' % m_arc['destination_location'])
-                                    logger.fdebug('Attempting to copy into StoryArc directory')
-                                    #copy into StoryArc directory...
-
-                                 #need to make sure the file being copied over isn't already present in the directory either with a different filename,
-                                 #or different reading order.
-                                    rr_rename = False
-                                    if mylar.CONFIG.READ2FILENAME:
-                                        readorder = helpers.renamefile_readingorder(m_arc['match_readingorder'])
-                                        if all([m_arc['match_readingorder'] is not None, int(readorder) != int(m_arc['match_readingorder'])]):
-                                            logger.warn('Reading order sequence has changed for this issue from %s to %s' % (m_arc['match_reading_order'], readorder))
-                                            rr_rename = True
-                                            dfilename = '%s-%s' % (readorder, issue['Location'])
-                                        elif m_arc['match_readingorder'] is None:
-                                            dfilename = '%s-%s' % (readorder, issue['Location'])
-                                        else:
-                                            dfilename = '%s-%s' % (readorder, issue['Location'])
-                                    else:
-                                        dfilename = issue['Location']
-
-                                        #dfilename = str(readorder) + "-" + issue['Location']
-                                    #else:
-                                        #dfilename = issue['Location']
-
-                                    dstloc = os.path.join(m_arc['destination_location'], dfilename)
-
-                                    if rr_rename:
-                                        logger.fdebug('Now re-sequencing COPIED file to : %s' % dfilename)
-                                        os.rename(issloc, dstloc)
-
-
-                                    if not os.path.isfile(dstloc):
-                                        logger.fdebug('Copying %s to %s' % (issloc, dstloc))
-                                        try:
-                                           fileoperation = helpers.file_ops(issloc, dstloc, arc=True)
-                                           if not fileoperation:
-                                               raise OSError
-                                        except (OSError, IOError):
-                                            logger.error('Failed to %s %s - check directories and manually re-run.' % (mylar.CONFIG.FILE_OPTS, issloc))
-                                            continue
-                                    else:
-                                        logger.fdebug('Destination file exists: %s' % dstloc)
-                                    location_path = dstloc
+                                logger.fdebug('Already have %s : #%s' % (issue['ComicName'], issue['Issue_Number']))
+                                if issue['Location'] is not None:
+                                    issloc = os.path.join(m_arc['match_filedirectory'], issue['Location'])
                                 else:
-                                    location_path = issloc
+                                    issloc = None
+                                location_path = issloc
 
-                            ctrlVal = {"IssueArcID":  m_arc['match_issuearcid']}
-                            newVal = {'Status':   issue['Status'],
-                                      'IssueID':  issue['IssueID'],
-                                      'Location': location_path}
+                                if issue['Status'] == 'Downloaded' and issloc is None:
+                                    logger.warn('%s #%s is marked Downloaded but has no file location recorded - Recheck the series to correct it.' % (issue['ComicName'], issue['Issue_Number']))
+                                elif issue['Status'] == 'Downloaded':
+                                    #check multiple destination directory usage here.
+                                    if not os.path.isfile(issloc):
+                                        try:
+                                            if all([mylar.CONFIG.MULTIPLE_DEST_DIRS is not None, mylar.CONFIG.MULTIPLE_DEST_DIRS != 'None']):
+                                                if os.path.exists(os.path.join(mylar.CONFIG.MULTIPLE_DEST_DIRS, os.path.basename(m_arc['match_filedirectory']))):
+                                                    secondary_folders = os.path.join(mylar.CONFIG.MULTIPLE_DEST_DIRS, os.path.basename(m_arc['match_filedirectory']))
+                                                else:
+                                                    ff = mylar.filers.FileHandlers(ComicID=m_arc['match_id'])
+                                                    secondary_folders = ff.secondary_folders(m_arc['match_filedirectory'])
 
-                            myDB.upsert("storyarcs",newVal,ctrlVal)
+                                                issloc = os.path.join(secondary_folders, issue['Location'])
+                                                if not os.path.isfile(issloc):
+                                                    logger.warn('Source file cannot be located. Please do a Recheck for the specific series to ensure everything is correct.')
+                                                    continue
+                                        except Exception:
+                                            pass
+                                    logger.fdebug('source location set to  : %s' % issloc)
 
-                        else:
-                            logger.fdebug('We don\'t have %s : #%s' % (issue['ComicName'], issue['Issue_Number']))
-                            ctrlVal = {"IssueArcID":  m_arc['match_issuearcid']}
-                            newVal = {"Status":  issue['Status'], #"Wanted",
-                                      "IssueID": issue['IssueID']}
-                            myDB.upsert("storyarcs", newVal, ctrlVal)
-                            logger.info('Marked %s :#%s as %s' % (issue['ComicName'], issue['Issue_Number'], issue['Status']))
+                                    if all([mylar.CONFIG.STORYARCDIR, mylar.CONFIG.COPY2ARCDIR]):
+                                        logger.fdebug('Destination location set to  : %s' % m_arc['destination_location'])
+                                        logger.fdebug('Attempting to copy into StoryArc directory')
+                                        #copy into StoryArc directory...
+
+                                     #need to make sure the file being copied over isn't already present in the directory either with a different filename,
+                                     #or different reading order.
+                                        rr_rename = False
+                                        if mylar.CONFIG.READ2FILENAME:
+                                            readorder = helpers.renamefile_readingorder(m_arc['match_readingorder'])
+                                            if all([m_arc['match_readingorder'] is not None, int(readorder) != int(m_arc['match_readingorder'])]):
+                                                logger.warn('Reading order sequence has changed for this issue from %s to %s' % (m_arc['match_readingorder'], readorder))
+                                                rr_rename = True
+                                                dfilename = '%s-%s' % (readorder, issue['Location'])
+                                            elif m_arc['match_readingorder'] is None:
+                                                dfilename = '%s-%s' % (readorder, issue['Location'])
+                                            else:
+                                                dfilename = '%s-%s' % (readorder, issue['Location'])
+                                        else:
+                                            dfilename = issue['Location']
+
+                                            #dfilename = str(readorder) + "-" + issue['Location']
+                                        #else:
+                                            #dfilename = issue['Location']
+
+                                        dstloc = os.path.join(m_arc['destination_location'], dfilename)
+
+                                        # (never rename issloc here - that is the original file in the series folder, and moving it would
+                                        # take it out of the library; a copy with the new reading order is made below instead)
+
+
+                                        if not os.path.isfile(dstloc):
+                                            logger.fdebug('Copying %s to %s' % (issloc, dstloc))
+                                            try:
+                                               fileoperation = helpers.file_ops(issloc, dstloc, arc=True)
+                                               if not fileoperation:
+                                                   raise OSError
+                                            except (OSError, IOError):
+                                                logger.error('Failed to %s %s - check directories and manually re-run.' % (mylar.CONFIG.FILE_OPTS, issloc))
+                                                continue
+                                        else:
+                                            logger.fdebug('Destination file exists: %s' % dstloc)
+                                        location_path = dstloc
+                                    else:
+                                        location_path = issloc
+
+                                ctrlVal = {"IssueArcID":  m_arc['match_issuearcid']}
+                                newVal = {'Status':   issue['Status'],
+                                          'IssueID':  issue['IssueID'],
+                                          'Location': location_path}
+
+                                myDB.upsert("storyarcs",newVal,ctrlVal)
+
+                            else:
+                                logger.fdebug('We don\'t have %s : #%s' % (issue['ComicName'], issue['Issue_Number']))
+                                ctrlVal = {"IssueArcID":  m_arc['match_issuearcid']}
+                                newVal = {"Status":  issue['Status'], #"Wanted",
+                                          "IssueID": issue['IssueID']}
+                                myDB.upsert("storyarcs", newVal, ctrlVal)
+                                logger.info('Marked %s :#%s as %s' % (issue['ComicName'], issue['Issue_Number'], issue['Status']))
+                except Exception as e:
+                    logger.warn('[STORY-ARCS] Unable to update %s #%s in %s: %s' % (m_arc.get('match_name'), m_arc.get('match_issue'), m_arc.get('match_storyarc'), e))
+                    continue
 
             arcstats = self.storyarc_main(StoryArcID)
             logger.info('[STORY-ARCS] Completed Missing/Recheck Files for %s [%s / %s]' % (arcname, arcstats['Have'], arcstats['TotalIssues']))
@@ -5766,8 +5845,8 @@ class WebInterface(object):
         wantedlist = myDB.select("SELECT * FROM storyarcs WHERE StoryArcID=? AND Status != 'Downloaded' AND Status !='Archived' AND Status !='Snatched'", [StoryArcID])
         if wantedlist is not None:
             for want in wantedlist:
-                print(want)
-                issuechk = myDB.selectone("SELECT a.Type, a.ComicYear, b.ComicName, b.Issue_Number, b.ComicID, b.IssueID FROM comics as a INNER JOIN issues as b on a.ComicID = b.ComicID WHERE b.IssueID=?", [want['IssueArcID']]).fetchone()
+                # look the arc issue up by its real IssueID (IssueArcID is an arc-local id like '1234_5678' and never matches)
+                issuechk = myDB.selectone("SELECT a.Type, a.ComicYear, b.ComicName, b.Issue_Number, b.ComicID, b.IssueID FROM comics as a INNER JOIN issues as b on a.ComicID = b.ComicID WHERE b.IssueID=?", [want['IssueID']]).fetchone()
                 SARC = want['StoryArc']
                 IssueArcID = want['IssueArcID']
                 Publisher = want['Publisher']
@@ -5793,7 +5872,7 @@ class WebInterface(object):
                             issueyear = issdate[:4]
                             if not issueyear.startswith('19') and not issueyear.startswith('20'):
                                 issueyear = stdate[:4]
-                        except:
+                        except Exception:
                             issueyear = stdate[:4]
 
                     seriesyear = want['SeriesYear']
@@ -5815,12 +5894,12 @@ class WebInterface(object):
                     actual_issueid = want['IssueID']
                     logger.fdebug("-- watched series queue.")
                     logger.fdebug('%s --- #%s' % (issuechk['ComicName'], issuechk['Issue_Number']))
-                    seriesyear = issuechk['SeriesYear']
+                    seriesyear = issuechk['ComicYear']
                     comicname = issuechk['ComicName']
                     issuenumber = issuechk['Issue_Number']
                     passinfo = {'issueid':     s_issueid,
                                 'comicname':   issuechk['ComicName'],
-                                'seriesyear':  issuechk['SeriesYear'],
+                                'seriesyear':  issuechk['ComicYear'],
                                 'comicid':     s_comicid,
                                 'issuenumber': issuechk['Issue_Number'],
                                 'booktype':    issuechk['Type']}
@@ -5836,19 +5915,19 @@ class WebInterface(object):
         if watchlistchk is not None:
             for watchchk in watchlistchk:
                 logger.fdebug('Watchlist hit - %s' % watchchk['ComicName'])
-                issuechk = myDB.selectone("SELECT a.Type, a.ComicYear, b.ComicName, b.Issue_Number, b.ComicID, b.IssueID FROM comics as a INNER JOIN issues as b on a.ComicID = b.ComicID WHERE b.IssueID=?", [watchchk['IssueArcID']]).fetchone()
+                issuechk = myDB.selectone("SELECT a.Type, a.ComicYear, b.ComicName, b.Issue_Number, b.ComicID, b.IssueID FROM comics as a INNER JOIN issues as b on a.ComicID = b.ComicID WHERE b.IssueID=?", [watchchk['IssueID']]).fetchone()
                 SARC = watchchk['StoryArc']
                 IssueArcID = watchchk['IssueArcID']
                 if issuechk is None:
                     # none means it's not a 'watched' series
                     try:
                         s_comicid = watchchk['ComicID']
-                    except:
+                    except Exception:
                         s_comicid = None
 
                     try:
                         s_issueid = watchchk['IssueArcID']
-                    except:
+                    except Exception:
                         s_issueid = None
 
                     actual_issueid = None
@@ -5859,10 +5938,10 @@ class WebInterface(object):
                     try:
                         issueyear = watchchk['IssueYEAR']
                         logger.fdebug('issueYEAR : %s' % issueyear)
-                    except:
+                    except Exception:
                         try:
                             issueyear = watchchk['IssueDate'][:4]
-                        except:
+                        except Exception:
                             issueyear = watchchk['ReleaseDate'][:4]
 
                     stdate = watchchk['ReleaseDate']
@@ -5890,7 +5969,7 @@ class WebInterface(object):
                     logger.fdebug('%s -- #%s' % (issuechk['ComicName'], issuechk['Issue_Number']))
                     passinfo = {'issueid':     s_issueid,
                                 'comicname':   issuechk['ComicName'],
-                                'seriesyear':  issuechk['SeriesYear'],
+                                'seriesyear':  issuechk['ComicYear'],
                                 'comicid':     s_comicid,
                                 'issuenumber': issuechk['Issue_Number'],
                                 'booktype':    issuechk['Type']}
@@ -6310,7 +6389,15 @@ class WebInterface(object):
         raise cherrypy.HTTPRedirect("importResults")
     deleteimport.exposed = True
 
-    def preSearchit(self, ComicName, comiclist=None, mimp=0, volume=None, displaycomic=None, comicid=None, dynamicname=None, displayline=None):
+    def preSearchit(self, *args, **kwargs):
+        # IMPORTLOCK stops the updater / folder monitor while an import runs - it must be released
+        # even if the import fails part way, or those would stay paused until a forced rescan
+        try:
+            return self._preSearchit(*args, **kwargs)
+        finally:
+            mylar.IMPORTLOCK = False
+
+    def _preSearchit(self, ComicName, comiclist=None, mimp=0, volume=None, displaycomic=None, comicid=None, dynamicname=None, displayline=None):
         if mylar.IMPORTLOCK:
             logger.info('[IMPORT] There is an import already running. Please wait for it to finish, and then you can resubmit this import.')
             return
@@ -6819,7 +6906,7 @@ class WebInterface(object):
                     br_hist = self.pretty_git(branch_history)
                     try:
                         br_hist = "" + br_hist.decode('utf-8')
-                    except:
+                    except Exception:
                         br_hist = br_hist
             except Exception as e:
                 logger.fdebug('[ERROR] Unable to retrieve git revision history for some reason: %s' % e)
@@ -6852,19 +6939,19 @@ class WebInterface(object):
                 try:
                     tmpval = freq['32P']
                     freq.update({'32P': tmpval + row['Frequency']})
-                except:
+                except Exception:
                     freq.update({'32P': row['Frequency']})
             elif 'KAT' in row['Provider']:
                 try:
                     tmpval = freq['KAT']
                     freq.update({'KAT': tmpval + row['Frequency']})
-                except:
+                except Exception:
                     freq.update({'KAT': row['Frequency']})
             elif 'experimental' in row['Provider']:
                 try:
                     tmpval = freq['Experimental']
                     freq.update({'Experimental': tmpval + row['Frequency']})
-                except:
+                except Exception:
                     freq.update({'Experimental': row['Frequency']})
 
 
@@ -6872,7 +6959,7 @@ class WebInterface(object):
                 try:
                     tmpval = freq[re.sub(r"\(newznab\)", "", row['Provider']).strip()]
                     freq.update({re.sub(r"\(newznab\)", "", row['Provider']).strip(): tmpval + row['Frequency']})
-                except:
+                except Exception:
                     freq.update({re.sub(r"\(newznab\)", "", row['Provider']).strip(): row['Frequency']})
             else:
                 freq.update({re.sub(r"\(newznab\)", "", row['Provider']).strip(): row['Frequency']})
@@ -6998,9 +7085,12 @@ class WebInterface(object):
                     "airdcpp_announce_hub": mylar.CONFIG.AIRDCPP_ANNOUNCE_HUB,
                     "airdcpp_announce_bots": mylar.CONFIG.AIRDCPP_ANNOUNCE_BOTS,
                     "ddl_prefer_upscaled": helpers.checked(mylar.CONFIG.DDL_PREFER_UPSCALED),
+                    "ddl_concurrency": mylar.CONFIG.DDL_CONCURRENCY,
                     "jd2_enable": helpers.checked(mylar.CONFIG.JD2_ENABLE),
                     "jd2_url": mylar.CONFIG.JD2_URL or "",
                     "jd2_dest_dir": mylar.CONFIG.JD2_DEST_DIR or "",
+                    "jd2_local_dir": mylar.CONFIG.JD2_LOCAL_DIR or "",
+                    "pixeldrain_api_key": mylar.CONFIG.PIXELDRAIN_API_KEY or "",
                     "enable_external_server": helpers.checked(mylar.CONFIG.ENABLE_EXTERNAL_SERVER),
                     "external_server": mylar.CONFIG.EXTERNAL_SERVER,
                     "external_username": mylar.CONFIG.EXTERNAL_USERNAME,
@@ -7517,7 +7607,7 @@ class WebInterface(object):
                 newznab_host = helpers.clean_url(kwargs['newznab_host' + newznab_number])
                 try:
                     newznab_verify = kwargs['newznab_verify' + newznab_number]
-                except:
+                except Exception:
                     newznab_verify = 0
                 newznab_apikey = kwargs['newznab_apikey' + newznab_number]
                 newznab_uid = kwargs['newznab_uid' + newznab_number]
@@ -7549,7 +7639,7 @@ class WebInterface(object):
                 torznab_host = helpers.clean_url(kwargs['torznab_host' + torznab_number])
                 try:
                     torznab_verify = kwargs['torznab_verify' + torznab_number]
-                except:
+                except Exception:
                     torznab_verify = 0
                 torznab_api = kwargs['torznab_apikey' + torznab_number]
                 torznab_category = kwargs['torznab_category' + torznab_number]
@@ -7626,7 +7716,7 @@ class WebInterface(object):
                 try:
                     from requests.packages.urllib3 import disable_warnings
                     disable_warnings()
-                except:
+                except Exception:
                     logger.warn('Unable to disable https warnings. Expect some spam if using https nzb providers.')
 
                 verify = False
@@ -7657,7 +7747,7 @@ class WebInterface(object):
 
         try:
             q_apikey = data['config']['misc']['api_key']
-        except:
+        except Exception:
             logger.error('Error detected attempting to retrieve SAB data using FULL API Key')
             return json.dumps({"status": False, "message": "Invalid API Key provided.", "version": str(version)})
 
@@ -7714,7 +7804,7 @@ class WebInterface(object):
                 try:
                     from requests.packages.urllib3 import disable_warnings
                     disable_warnings()
-                except:
+                except Exception:
                     logger.warn('Unable to disable https warnings. Expect some spam if using https providers.')
 
                 verify = False
@@ -7844,7 +7934,6 @@ class WebInterface(object):
         mylar.SIGNAL = 'shutdown'
         message = 'Shutting Down...'
         return serve_template(templatename="shutdown.html", title="Shutting Down", message=message, timer=15)
-        return page
     shutdown.exposed = True
 
     def restart(self):
@@ -8057,7 +8146,7 @@ class WebInterface(object):
             issuenumber = meta_data['Issue_Number']
             try:
                 issuetitle = meta_data['IssueName'].decode('utf-8')
-            except:
+            except Exception:
                 issuetitle = meta_data['IssueName']
             issue_rls = meta_data['IssueDate']
             if issue_rls is None:
@@ -8090,7 +8179,7 @@ class WebInterface(object):
                 issuetitle = issuetitle
             try:
                 pagecount = meta_data['pagecount']
-            except:
+            except Exception:
                 pagecount = None
             issueday = meta_data['day']
             issuemonth = meta_data['month']
@@ -8255,9 +8344,9 @@ class WebInterface(object):
             else:
                 vol_label = comversion
 
+            readingorder = None
             if all([issueid is not None, comicid is not None]):
                 roders = myDB.select('SELECT StoryArc, ReadingOrder from storyarcs WHERE ComicID=? AND IssueID=?', [comicid, issueid])
-                readingorder = None
                 if roders is not None:
                     readingorder = []
                     for rd in roders:
@@ -8275,7 +8364,7 @@ class WebInterface(object):
             return
         elif metaresponse == "unrar error":
             logger.error(module + ' This is a corrupt archive - whether CRC errors or it is incomplete. Marking as BAD, and retrying a different copy.')
-            mylar.GLOBAL_MESSAGES = {'status': 'failure', 'comicname': comicname, 'seriesyear': seriesyear, 'comicid': comicid, 'tables': 'both', 'message': '%s is a corrupt archive.' % dst_filename}
+            mylar.GLOBAL_MESSAGES = {'status': 'failure', 'comicname': comicname, 'seriesyear': seriesyear, 'comicid': comicid, 'tables': 'both', 'message': '%s is a corrupt archive.' % filename}
             return
             #launch failed download handling here.
         else:
@@ -8351,10 +8440,10 @@ class WebInterface(object):
         if not isinstance(IssueIDs, list):
             IssueIDs = [IssueIDs]
         
-        issueList = ', '.join(IssueIDs)
-        groupinfo = myDB.select(f'SELECT IssueID, Location FROM issues WHERE ComicID={ComicID} and IssueID IN ({issueList}) and Location is not NULL')
+        seq = ','.join(['?'] * len(IssueIDs))
+        groupinfo = myDB.select(f'SELECT IssueID, Location FROM issues WHERE ComicID=? and IssueID IN ({seq}) and Location is not NULL', [ComicID] + IssueIDs)
         if mylar.CONFIG.ANNUALS_ON:
-            groupinfo += myDB.select(f'SELECT IssueID, Location FROM annuals WHERE ComicID={ComicID} and IssueID IN ({issueList}) and Location is not NULL')
+            groupinfo += myDB.select(f'SELECT IssueID, Location FROM annuals WHERE ComicID=? and IssueID IN ({seq}) and Location is not NULL', [ComicID] + IssueIDs)
 
         if len(groupinfo) == 0:
             logger.warn('No issues physically exist for me to (re)-tag.')
@@ -8525,7 +8614,7 @@ class WebInterface(object):
         if result == True:
             return "Successfully sent Slack test -  check to make sure it worked"
         else:
-            logger.warn('Test variables used [WEBHOOK_URL: %s][USERNAME: %s]' % (webhook_url, username))
+            logger.warn('Test variables used [WEBHOOK_URL: %s]' % (webhook_url))
             return "Error sending test message to Slack"
     testslack.exposed = True
 
@@ -8536,7 +8625,7 @@ class WebInterface(object):
         if result == True:
             return "Successfully sent Mattermost test -  check to make sure it worked"
         else:
-            logger.warn('Test variables used [WEBHOOK_URL: %s][USERNAME: %s]' % (webhook_url, username))
+            logger.warn('Test variables used [WEBHOOK_URL: %s]' % (webhook_url))
             return "Error sending test message to Mattermost"
     testmattermost.exposed = True
 
@@ -8569,7 +8658,7 @@ class WebInterface(object):
         if result == True:
             return "Successfully sent Gotify test -  check to make sure it worked"
         else:
-            logger.warn('Test variables used [WEBHOOK_URL: %s][USERNAME: %s]' % (webhook_url, username))
+            logger.warn('Test variables used [WEBHOOK_URL: %s]' % (webhook_url))
             return "Error sending test message to Gotify"
     testgotify.exposed = True
 
@@ -8909,7 +8998,9 @@ class WebInterface(object):
 
     def check_ActiveDDL(self):
          myDB = db.DBConnection()
-         active = myDB.selectone("SELECT * FROM DDL_INFO WHERE STATUS = 'Downloading'").fetchone()
+         downloading = myDB.select("SELECT * FROM DDL_INFO WHERE STATUS = 'Downloading' ORDER BY updated_date DESC")
+         active = downloading[0] if downloading else None
+         others = len(downloading) - 1 if downloading else 0
          if active is None:
              return json.dumps({'status':   'There are no active downloads currently being attended to',
                                 'percent':   0,
@@ -8946,6 +9037,7 @@ class WebInterface(object):
                      #logger.fdebug('size: %s' % active['size'])
                      return json.dumps({'status':      'Downloading',
                                         'percent':     "%s%s" % (cmath, '%'),
+                                        'others':      others,
                                         'a_series':    active['series'],
                                         'a_year':      active['year'],
                                         'a_filename':  active['filename'],
@@ -9150,12 +9242,12 @@ class WebInterface(object):
     def choose_specific_download(self, **kwargs): #manual=True):
         try:
             action = kwargs['action']
-        except:
+        except Exception:
             action = False
 
         try:
             comicvolume = kwargs['comicvolume']
-        except:
+        except Exception:
             comicvolume = None
 
         if all([kwargs['issueid'] != 'None', kwargs['issueid'] is not None]) and action is False:
@@ -9217,7 +9309,7 @@ class WebInterface(object):
             oneoff = bool(int(dsr['oneoff']))
             try:
                 pack = bool(int(dsr['pack']))
-            except:
+            except Exception:
                 pack = False
             comicinfo = [{'ComicName':     dsr['comicname'],
                           'ComicVolume':   dsr['volume'],
@@ -9261,7 +9353,7 @@ class WebInterface(object):
             sresults = search.searcher(dsr['fullprov'], nzbname, comicinfo, link=link, IssueID=dsr['issueid'], ComicID=dsr['comicid'], tmpprov=dsr['tmpprov'], directsend=True, newznab=newznabinfo)
             if sresults is not None:
                 updater.foundsearch(dsr['ComicID'], dsr['IssueID'], mode='series', provider=dsr['tmpprov'], hash=sresults['t_hash'])
-        except:
+        except Exception:
             return False #json.dumps({'result': 'failure'})
         else:
             return True #json.dumps({'result': 'success'})
@@ -9729,7 +9821,7 @@ class WebInterface(object):
                         logger.fdebug('Attempting to remove the directory and contents of : %s' % seriesdir)
                         try:
                             shutil.rmtree(seriesdir)
-                        except:
+                        except Exception:
                             logger.warn('Unable to remove directory after removing series from Mylar.')
                             warnings += 1
                         else:

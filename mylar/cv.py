@@ -12,6 +12,7 @@
 #  You should have received a copy of the GNU General Public License
 #  along with Mylar.  If not, see <http://www.gnu.org/licenses/>.
 
+import json
 import re
 import time
 import pytz
@@ -21,12 +22,67 @@ from bs4 import BeautifulSoup as Soup
 from xml.parsers.expat import ExpatError
 import requests
 import datetime
+import threading
+from collections import OrderedDict
 from operator import itemgetter
 
-def pulldetails(comicid, rtype, issueid=None, offset=1, arclist=None, comicidlist=None, dateinfo=None):
-    #import easy to use xml parser called minidom:
-    from xml.dom.minidom import parseString
+# Short-lived cache of raw ComicVine responses so the same volume/issue data isn't requested (and rate-limit
+# delayed) several times while adding, refreshing or importing a series.
+# (connect, read) seconds - a stalled ComicVine request would otherwise hang adds/refreshes forever
+CV_TIMEOUT = (30, 90)
+CACHE_MAX_ENTRIES = 256
+_cache = OrderedDict()
+_cache_lock = threading.Lock()
+# db_updater looks for recent changes, so it must always hit ComicVine
+UNCACHED_RTYPES = ('db_updater',)
 
+def _cache_key(url):
+    return re.sub(r'api_key=[^&]*&?', '', url)
+
+def _cache_get(url):
+    ttl = mylar.CONFIG.CV_CACHE_TTL
+    if not ttl or ttl <= 0:
+        return None
+    key = _cache_key(url)
+    with _cache_lock:
+        entry = _cache.get(key)
+        if entry is None:
+            return None
+        stored, content = entry
+        if time.time() - stored > ttl * 60:
+            del _cache[key]
+            return None
+        _cache.move_to_end(key)
+        return content
+
+def _cache_put(url, content):
+    ttl = mylar.CONFIG.CV_CACHE_TTL
+    if not ttl or ttl <= 0:
+        return
+    with _cache_lock:
+        _cache[_cache_key(url)] = (time.time(), content)
+        _cache.move_to_end(_cache_key(url))
+        while len(_cache) > CACHE_MAX_ENTRIES:
+            _cache.popitem(last=False)
+
+def invalidate_cache(comicid=None):
+    """Drop cached responses for a series (or everything) so the next request goes to ComicVine."""
+    with _cache_lock:
+        if comicid is None:
+            _cache.clear()
+            return
+        comicid = re.sub('4050-', '', str(comicid)).strip()
+        pattern = re.compile(r'(volume/4050-|volume:)%s(?!\d)' % re.escape(comicid))
+        for key in [k for k in _cache if pattern.search(k)]:
+            del _cache[key]
+
+def _parse_response(rtype, content):
+    from xml.dom.minidom import parseString
+    if any([rtype == 'single_issue', rtype == 'db_updater']):
+        return json.loads(content)
+    return parseString(content)
+
+def pulldetails(comicid, rtype, issueid=None, offset=1, arclist=None, comicidlist=None, dateinfo=None):
     if mylar.CONFIG.COMICVINE_API == 'None' or mylar.CONFIG.COMICVINE_API is None:
         logger.warn('You have not specified your own ComicVine API key - it\'s a requirement. Get your own @ http://api.comicvine.com.')
         return
@@ -65,6 +121,11 @@ def pulldetails(comicid, rtype, issueid=None, offset=1, arclist=None, comicidlis
     elif rtype == 'db_updater':
         PULLURL = mylar.CVURL + 'issues/?api_key=' + str(comicapi) + '&format=json&filter=date_last_updated:'+dateinfo['start_date']+'|'+dateinfo['end_date']+'&field_list=date_last_updated,id,volume,issue_number&sort=date_last_updated:asc&offset=' + str(offset)
     #logger.info('CV.PULLURL: ' + PULLURL)
+    if rtype not in UNCACHED_RTYPES:
+        cached = _cache_get(PULLURL)
+        if cached is not None:
+            return _parse_response(rtype, cached)
+
     #new CV API restriction - one api request / second.
     if mylar.CONFIG.CVAPI_RATE is None or mylar.CONFIG.CVAPI_RATE < 2:
         time.sleep(2)
@@ -72,7 +133,7 @@ def pulldetails(comicid, rtype, issueid=None, offset=1, arclist=None, comicidlis
         time.sleep(mylar.CONFIG.CVAPI_RATE)
 
     try:
-        r = requests.get(PULLURL, verify=mylar.CONFIG.CV_VERIFY, headers=mylar.CV_HEADERS)
+        r = requests.get(PULLURL, verify=mylar.CONFIG.CV_VERIFY, headers=mylar.CV_HEADERS, timeout=CV_TIMEOUT)
     except Exception as e:
         logger.warn('Error fetching data from ComicVine: %s' % (e))
         if all(['Expecting value: line 1 column 1' not in str(e), rtype != 'db_updater']):
@@ -85,11 +146,7 @@ def pulldetails(comicid, rtype, issueid=None, offset=1, arclist=None, comicidlis
     #logger.fdebug('cv status code : ' + str(r.status_code))
     #logger.fdebug('rtype: %s' % rtype)
     try:
-        if any([rtype == 'single_issue', rtype == 'db_updater']):
-            dom = r.json()
-            #logger.info('cv_data returned: %s' % dom)
-        else:
-            dom = parseString(r.content)
+        dom = _parse_response(rtype, r.content)
     except ExpatError:
         if '<title>Abnormal Traffic Detected' in r.content.decode('utf-8'):
             logger.error('ComicVine has banned this server\'s IP address because it exceeded the API rate limit.')
@@ -105,6 +162,8 @@ def pulldetails(comicid, rtype, issueid=None, offset=1, arclist=None, comicidlis
             mylar.BACKENDSTATUS_CV = 'down'
             return
     else:
+        if r.status_code == 200 and rtype not in UNCACHED_RTYPES:
+            _cache_put(PULLURL, r.content)
         return dom
 
 def getComic(comicid, rtype, issueid=None, arc=None, arcid=None, arclist=None, comicidlist=None, dateinfo=None, series=False):
@@ -305,12 +364,12 @@ def GetComicInfo(comicid, dom, safechk=None, series=False):
     #so this can get really buggered, really fast.
     try:
        tracks = dom.getElementsByTagName('issue')
-    except:
+    except Exception:
        logger.error('Unable to add / refresh the series due to inablity to retrieve data from ComicVine. You might want to try abit later and/or make sure ComicVine is up.')
        return
     try:
         cntit = dom.getElementsByTagName('count_of_issues')[0].firstChild.wholeText
-    except:
+    except Exception:
         cntit = len(tracks)
     trackcnt = len(tracks)
     logger.fdebug("number of issues I counted: " + str(trackcnt))
@@ -339,7 +398,7 @@ def GetComicInfo(comicid, dom, safechk=None, series=False):
                 try:
                     comic['ComicName'] = dom.getElementsByTagName('name')[n].firstChild.wholeText
                     comic['ComicName'] = comic['ComicName'].strip()
-                except:
+                except Exception:
                     logger.error('There was a problem retrieving the given data from ComicVine. Ensure that www.comicvine.com is accessible AND that you have provided your OWN ComicVine API key.')
                     return
 
@@ -350,7 +409,7 @@ def GetComicInfo(comicid, dom, safechk=None, series=False):
                     logger.error('error encountered: %s' % e)
                     comic['ComicPublisher'] = "Unknown"
             n += 1
-    except:
+    except Exception:
         logger.warn('Something went wrong retrieving from ComicVine. Ensure your API is up-to-date and that comicvine is accessible')
         return
 
@@ -358,7 +417,7 @@ def GetComicInfo(comicid, dom, safechk=None, series=False):
 
     try:
         comic['ComicYear'] = dom.getElementsByTagName('start_year')[0].firstChild.wholeText
-    except:
+    except Exception:
         comic['ComicYear'] = '0000'
 
     #safety check, cause you known, dufus'...
@@ -377,7 +436,7 @@ def GetComicInfo(comicid, dom, safechk=None, series=False):
         desclinks = desc_soup.findAll('a')
         comic_desc = drophtml(descchunk)
     #    desdeck +=1
-    except:
+    except Exception:
         comic_desc = 'None'
 
     #sometimes the deck has volume labels
@@ -385,7 +444,7 @@ def GetComicInfo(comicid, dom, safechk=None, series=False):
         deckchunk = dom.getElementsByTagName('deck')[0].firstChild.wholeText
         comic_deck = deckchunk
     #    desdeck +=1
-    except:
+    except Exception:
         comic_deck = 'None'
 
     givb = get_imprint_volume_and_booktype(series, comic['ComicYear'], comic['ComicPublisher'], comic['FirstIssueID'], comic_desc, comic_deck)
@@ -413,7 +472,7 @@ def GetComicInfo(comicid, dom, safechk=None, series=False):
         if comic['Aliases'][-2:] == '##':
             comic['Aliases'] = comic['Aliases'][:-2]
         #logger.fdebug('Aliases: ' + str(aliases))
-    except:
+    except Exception:
         comic['Aliases'] = 'None'
 
 
@@ -503,25 +562,25 @@ def GetComicInfo(comicid, dom, safechk=None, series=False):
 
     try:
         comic['ComicImage'] = dom.getElementsByTagName('super_url')[0].firstChild.wholeText
-    except:
+    except Exception:
         try:
             comic['ComicImage'] = dom.getElementByTagName('original_url')[0].firstChild.wholeText
-        except:
+        except Exception:
             comic['ComicImage'] = 'None'
 
     try:
         comic['ComicImageALT'] = dom.getElementsByTagName('small_url')[0].firstChild.wholeText
-    except:
+    except Exception:
         comic['ComicImageALT'] = 'None'
 
     try:
         comic['ComicImageThumbnail'] = dom.getElementsByTagName('icon_url')[0].firstChild.wholeText
-    except:
+    except Exception:
         comic['ComicImageThumbnail'] = 'None'
 
     try:
         comic['ComicThumbURL'] = dom.getElementsByTagName('thumb_url')[0].firstChild.wholeText
-    except:
+    except Exception:
         comic['ComicThumbURL'] = 'None'
 
     #logger.info('comic: %s' % comic)
@@ -546,6 +605,7 @@ def GetIssuesInfo(comicid, dom, arcid=None):
     firstdate = '2099-00-00'
     for subtrack in subtracks:
         if not mylar.CONFIG.CV_ONLY:
+            issue = {}
             if (dom.getElementsByTagName('name')[n].firstChild) is not None:
                 issue['Issue_Name'] = dom.getElementsByTagName('name')[n].firstChild.wholeText
             else:
@@ -570,10 +630,10 @@ def GetIssuesInfo(comicid, dom, arcid=None):
                     elif subtrack.getElementsByTagName('name')[tot].parentNode.nodeName == 'issue':
                         try:
                             tempissue['Issue_Name'] = subtrack.getElementsByTagName('name')[tot].firstChild.wholeText
-                        except:
+                        except Exception:
                             tempissue['Issue_Name'] = None
                     tot += 1
-            except:
+            except Exception:
                 tempissue['ComicName'] = 'None'
 
             try:
@@ -585,20 +645,20 @@ def GetIssuesInfo(comicid, dom, arcid=None):
                     elif subtrack.getElementsByTagName('id')[idt].parentNode.nodeName == 'issue':
                         tempissue['Issue_ID'] = subtrack.getElementsByTagName('id')[idt].firstChild.wholeText
                     idt += 1
-            except:
+            except Exception:
                 tempissue['Issue_Name'] = 'None'
 
             try:
                 tempissue['CoverDate'] = subtrack.getElementsByTagName('cover_date')[0].firstChild.wholeText
-            except:
+            except Exception:
                 tempissue['CoverDate'] = '0000-00-00'
             try:
                 tempissue['StoreDate'] = subtrack.getElementsByTagName('store_date')[0].firstChild.wholeText
-            except:
+            except Exception:
                 tempissue['StoreDate'] = '0000-00-00'
             try:
                 digital_desc = subtrack.getElementsByTagName('description')[0].firstChild.wholeText
-            except:
+            except Exception:
                 tempissue['DigitalDate'] = '0000-00-00'
             else:
                 tempissue['DigitalDate'] = '0000-00-00'
@@ -611,7 +671,7 @@ def GetIssuesInfo(comicid, dom, arcid=None):
                         tempissue['DigitalDate'] = vlddate
             try:
                 tempissue['Issue_Number'] = subtrack.getElementsByTagName('issue_number')[0].firstChild.wholeText
-            except:
+            except Exception:
                 logger.fdebug('No Issue Number available - Trade Paperbacks, Graphic Novels and Compendiums are not supported as of yet.')
             else:
                 tempissue['Issue_Number'] = tempissue['Issue_Number'].strip()
@@ -619,12 +679,12 @@ def GetIssuesInfo(comicid, dom, arcid=None):
                     tempissue['Issue_Number'] = re.sub('Issue #', '', tempissue['Issue_Number']).strip()
             try:
                 tempissue['ComicImage'] = subtrack.getElementsByTagName('small_url')[0].firstChild.wholeText
-            except:
+            except Exception:
                 tempissue['ComicImage'] = 'None'
 
             try:
                 tempissue['ComicImageALT'] = subtrack.getElementsByTagName('medium_url')[0].firstChild.wholeText
-            except:
+            except Exception:
                 tempissue['ComicImageALT'] = 'None'
 
             if arcid is None:
@@ -666,7 +726,7 @@ def Getissue(issueid, dom, rtype):
     if any([rtype == 'firstissue', rtype == 'imprints_first']):
         try:
             first_year = dom.getElementsByTagName('cover_date')[0].firstChild.wholeText
-        except:
+        except Exception:
             first_year = '0000'
             if rtype == 'firstissue':
                 return first_year
@@ -681,7 +741,7 @@ def Getissue(issueid, dom, rtype):
         else:
             try:
                 store_year = dom.getElementsByTagName('store_date')[0].firstChild.wholeText
-            except:
+            except Exception:
                 store_year = '0000'
                 return {'store_date': store_year, 'cover_date': first_year}
 
@@ -692,11 +752,11 @@ def Getissue(issueid, dom, rtype):
     else:
         try:
             image = dom.getElementsByTagName('super_url')[0].firstChild.wholeText
-        except:
+        except Exception:
             image = None
         try:
             image_alt = dom.getElementsByTagName('small_url')[0].firstChild.wholeText
-        except:
+        except Exception:
             image_alt = None
 
         return {'image':     image,
@@ -718,7 +778,7 @@ def GetSeriesYears(dom):
                 if dm.getElementsByTagName('id')[idc].parentNode.nodeName == 'volume':
                     tempseries['ComicID'] = dm.getElementsByTagName('id')[idc].firstChild.wholeText
                 idc+=1
-        except:
+        except Exception:
             logger.warn('There was a problem retrieving a comicid for a series within the arc. This will have to manually corrected most likely.')
             tempseries['ComicID'] = 'None'
 
@@ -734,12 +794,12 @@ def GetSeriesYears(dom):
                 elif dm.getElementsByTagName('name')[namesc].parentNode.nodeName == 'publisher':
                     tempseries['Publisher'] = dm.getElementsByTagName('name')[namesc].firstChild.wholeText
                 namesc+=1
-        except:
+        except Exception:
             logger.warn('There was a problem retrieving a Series Name or Publisher for a series within the arc. This will have to manually corrected.')
 
         try:
             tempseries['SeriesYear'] = dm.getElementsByTagName('start_year')[0].firstChild.wholeText
-        except:
+        except Exception:
             logger.warn('There was a problem retrieving the start year for a particular series within the story arc.')
             tempseries['SeriesYear'] = '0000'
 
@@ -756,7 +816,7 @@ def GetSeriesYears(dom):
             desclinks = desc_soup.findAll('a')
             comic_desc = drophtml(descchunk)
             desdeck +=1
-        except:
+        except Exception:
             comic_desc = 'None'
 
         #sometimes the deck has volume labels
@@ -764,7 +824,7 @@ def GetSeriesYears(dom):
             deckchunk = dm.getElementsByTagName('deck')[0].firstChild.wholeText
             comic_deck = deckchunk
             desdeck +=1
-        except:
+        except Exception:
             comic_deck = 'None'
 
         #comic['ComicDescription'] = comic_desc
@@ -775,7 +835,7 @@ def GetSeriesYears(dom):
             if tempseries['Aliases'][-2:] == '##':
                 tempseries['Aliases'] = tempseries['Aliases'][:-2]
             #logger.fdebug('Aliases: ' + str(aliases))
-        except:
+        except Exception:
             tempseries['Aliases'] = 'None'
 
         tempseries['Volume'] = 'None' #noversion'
@@ -974,7 +1034,7 @@ def GetSeriesYears(dom):
                             volume_found = ledigit
                             #tempseries['Volume'] = ledigit
                             logger.fdebug("Volume information found! Adding to series record : volume %s" % volume_found)
-                    except:
+                    except Exception:
                         pass
 
                     i += 1
@@ -1045,7 +1105,7 @@ def GetImportList(results):
                 elif implist.getElementsByTagName('id')[idt].parentNode.nodeName == 'issue':
                     tempseries['IssueID'] = implist.getElementsByTagName('id')[idt].firstChild.wholeText
                 idt += 1
-        except:
+        except Exception:
             tempseries['ComicID'] = None
 
         try:
@@ -1058,15 +1118,15 @@ def GetImportList(results):
                 elif implist.getElementsByTagName('name')[tot].parentNode.nodeName == 'issue':
                     try:
                         tempseries['Issue_Name'] = implist.getElementsByTagName('name')[tot].firstChild.wholeText
-                    except:
+                    except Exception:
                         tempseries['Issue_Name'] = None
                 tot += 1
-        except:
+        except Exception:
             tempseries['ComicName'] = 'None'
 
         try:
             tempseries['Issue_Number'] = implist.getElementsByTagName('issue_number')[0].firstChild.wholeText
-        except:
+        except Exception:
             logger.fdebug('No Issue Number available - Trade Paperbacks, Graphic Novels and Compendiums are not supported as of yet.')
         else:
             if 'Issue #' in tempseries['Issue_Number']:
@@ -1261,14 +1321,14 @@ def get_imprint_volume_and_booktype(series, comicyear, publisher, firstissueid, 
         else:
             comic_desc = description
         desdeck +=1
-    except:
+    except Exception:
         comic_desc = 'None'
 
     #sometimes the deck has volume labels
     try:
         comic_deck = deck.strip()
         desdeck +=1
-    except:
+    except Exception:
         comic_deck = 'None'
 
     comic['ComicDescription'] = comic_desc
@@ -1406,7 +1466,7 @@ def get_imprint_volume_and_booktype(series, comicyear, publisher, firstissueid, 
                             comic['ComicVersion'] = ledigit
                             logger.fdebug("Volume information found! Adding to series record : volume " + comic['ComicVersion'])
                             break
-                except:
+                except Exception:
                     pass
 
 

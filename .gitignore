@@ -29,3 +29,9 @@ __pycache__
 .devcontainer/config
 .devcontainer/comics
 .devcontainer/downloads
+
+# runtime artifacts (sqlite WAL journals, maintenance db, startup backups)
+mylar.db-shm
+mylar.db-wal
+.mylar_maintenance.db
+backup/

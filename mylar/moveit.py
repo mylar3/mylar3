@@ -57,7 +57,7 @@ def movefiles(comicid, comlocation, imported):
         for result in files_moved:
             try:
                 res = result['import_id']
-            except:
+            except Exception:
                 #if it's an 'older' import that wasn't imported, just make it a basic match so things can move and update properly.
                 controlValue = {"ComicFilename": result['filename'],
                                 "SRID":          result['srid']}
@@ -103,7 +103,7 @@ def archivefiles(comicid, comlocation, imported):
         for result in impres:
             try:
                 res = result['import_id']
-            except:
+            except Exception:
                 #if it's an 'older' import that wasn't imported, just make it a basic match so things can move and update properly.
                 controlValue = {"ComicFilename": result['comicfilename'],
                                 "SRID":          imported['srid']}

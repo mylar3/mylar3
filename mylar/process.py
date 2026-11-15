@@ -19,6 +19,15 @@ import threading
 import mylar
 from . import logger
 
+
+def _result(ppqueue, what):
+    """The worker thread has already finished (joined) - an empty queue means it produced nothing."""
+    try:
+        return ppqueue.get(timeout=1)
+    except queue.Empty:
+        logger.warn('%s finished without reporting a result - treating it as stopped.' % what)
+        return [{'mode': 'stop'}]
+
 class Process(object):
 
     def __init__(self, nzb_name, nzb_folder, failed=False, issueid=None, comicid=None, apicall=False, ddl=False, download_info=None):
@@ -48,7 +57,7 @@ class Process(object):
                 thread_ = threading.Thread(target=PostProcess.Process, name="Post-Processing")
                 thread_.start()
                 thread_.join()
-                chk = ppqueue.get()
+                chk = _result(ppqueue, 'Post-processing')
                 while True:
                     if chk[0]['mode'] == 'fail':
                         logger.info('Initiating Failed Download handling')
@@ -68,7 +77,9 @@ class Process(object):
                         break
 
         if self.failed is True:
-            if mylar.CONFIG.FAILED_DOWNLOAD_HANDLING is True:
+            if mylar.CONFIG.FAILED_DOWNLOAD_HANDLING is True and not self.download_info:
+                logger.warn('Failed Download Handling is enabled, but no download information was supplied for %s - unable to process it as failed.' % self.nzb_name)
+            elif mylar.CONFIG.FAILED_DOWNLOAD_HANDLING is True:
                 #drop the if-else continuation so we can drop down to this from the above if statement.
                 logger.info('Initiating Failed Download handling for this download.')
                 nzbid = self.download_info['id']
@@ -77,7 +88,7 @@ class Process(object):
                 thread_ = threading.Thread(target=FailProcess.Process, name="FAILED Post-Processing")
                 thread_.start()
                 thread_.join()
-                failchk = ppqueue.get()
+                failchk = _result(ppqueue, 'Failed-download handling')
                 if failchk[0]['mode'] == 'retry':
                     logger.info('Attempting to return to search module with ' + str(failchk[0]['issueid']))
                     if failchk[0]['annchk'] == 'no':
@@ -98,7 +109,7 @@ class Process(object):
             thread_ = threading.Thread(target=PostProcess.Process, name="Post-Processing")
             thread_.start()
             thread_.join()
-            chk = ppqueue.get()
+            chk = _result(ppqueue, 'Post-processing')
             while True:
                 if chk[0]['mode'] == 'fail':
                     logger.info('Initiating Failed Download handling')

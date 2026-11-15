@@ -77,7 +77,8 @@ class Req(object):
                                 p_mod = str(line[:p_test]).strip()
                                 if p_mod == '':
                                     continue
-                                p_version = str(line[p_test+2:]).strip()
+                                # only the first (minimum) specifier is checked here, eg. '>=3.6.3,<4'
+                                p_version = str(line[p_test+2:]).split(',')[0].split(';')[0].strip()
                                 if p_version == '':
                                     continue
                                 if p_mod == 'requests[socks]':

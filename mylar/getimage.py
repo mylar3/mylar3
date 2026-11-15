@@ -20,6 +20,8 @@ import zipfile
 from io import BytesIO
 from pathlib import Path
 
+from mylar import logger
+
 try:
     from PIL import Image
     from PIL import ImageFile
@@ -191,7 +193,7 @@ def extract_image(location, single=False, imquality=None, comicname=None):
 
 def retrieve_image(url):
     try:
-        r = requests.get(url, params=None, verify=mylar.CONFIG.CV_VERIFY, headers=mylar.CV_HEADERS)
+        r = requests.get(url, params=None, verify=mylar.CONFIG.CV_VERIFY, headers=mylar.CV_HEADERS, timeout=(30, 90))
     except Exception as e:
         logger.warn('[ERROR: %s] Unable to download image from CV URL link: %s' % (e, url))
         ComicImage = None

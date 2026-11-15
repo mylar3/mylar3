@@ -125,7 +125,7 @@ def Startit(searchName, searchIssue, searchYear, ComicVersion, IssDateFix, bookt
 
     time.sleep(timerdelay)
     try:
-        r = requests.get(mylar.EXPURL + 'search/rss', params=url_params, verify=True, headers=headers)
+        r = requests.get(mylar.EXPURL + 'search/rss', params=url_params, verify=True, headers=headers, timeout=(30, 90))
     except Exception as e:
         logger.warn('[EXPERIMENTAL][ERROR] %s' % e)
         return "no results"

@@ -29,6 +29,7 @@ import ctypes
 import platform
 import calendar
 import itertools
+import functools
 import traceback
 import unicodedata
 import shutil
@@ -57,13 +58,14 @@ def multikeysort(items, columns):
 
     def comparer(left, right):
         for fn, mult in comparers:
-            result = cmp(fn(left), fn(right))
+            lval, rval = fn(left), fn(right)
+            result = (lval > rval) - (lval < rval)
             if result:
                 return mult * result
         else:
             return 0
 
-    return sorted(items, cmp=comparer)
+    return sorted(items, key=functools.cmp_to_key(comparer))
 
 def checked(variable):
     if variable:
@@ -934,7 +936,7 @@ def latestdate_fix():
                     datefix.append({"comicid":    cl['ComicID'],
                                     "latestdate": latestdate})
                     #logger.info('latest date: ' + str(latestdate))
-        except:
+        except Exception:
             datefix.append({"comicid":    cl['ComicID'],
                             "latestdate": '0000-00-00'})
 
@@ -995,7 +997,7 @@ def upgrade_dynamic():
 def checkFolder(folderpath=None):
     from mylar import PostProcessor
 
-    queue = queue.Queue()
+    pp_queue = queue.Queue()
     #monitor a selected folder for 'snatched' files that haven't been processed
     if folderpath is None:
         logger.info('Checking folder ' + mylar.CONFIG.CHECK_FOLDER + ' for newly snatched downloads')
@@ -1004,7 +1006,7 @@ def checkFolder(folderpath=None):
         logger.info('Submitted folder ' + folderpath + ' for direct folder post-processing')
         path = folderpath
 
-    PostProcess = PostProcessor.PostProcessor('Manual Run', path, queue=queue)
+    PostProcess = PostProcessor.PostProcessor('Manual Run', path, queue=pp_queue)
     vals = PostProcess.Process()
     return
 
@@ -1045,20 +1047,22 @@ def havetotals(refreshit=None, start_char_filter=None):
         myDB = db.DBConnection()
 
         start_char_where_clause = ''
+        start_char_args = []
         if not start_char_filter is None:
             if start_char_filter == '#':
                 start_char_where_clause = f"{'WHERE' if refreshit is None else 'AND'} NOT hex(lower(substr(comics.ComicName,1,1))) BETWEEN '61' AND '7A'"
             else:
-                start_char_where_clause = f"{'WHERE' if refreshit is None else 'AND'} lower(substr(comics.ComicName,1,1)) = '{start_char_filter.lower()}'"
+                start_char_where_clause = f"{'WHERE' if refreshit is None else 'AND'} lower(substr(comics.ComicName,1,1)) = ?"
+                start_char_args = [start_char_filter.lower()]
 
         if refreshit is None:
             if mylar.CONFIG.ANNUALS_ON:
-                comiclist = myDB.select(f"SELECT comics.*, COUNT(totalAnnuals.IssueID) AS TotalAnnuals FROM comics LEFT JOIN annuals as totalAnnuals on totalAnnuals.ComicID = comics.ComicID {start_char_where_clause} GROUP BY comics.ComicID order by comics.ComicSortName COLLATE NOCASE")
+                comiclist = myDB.select(f"SELECT comics.*, COUNT(totalAnnuals.IssueID) AS TotalAnnuals FROM comics LEFT JOIN annuals as totalAnnuals on totalAnnuals.ComicID = comics.ComicID {start_char_where_clause} GROUP BY comics.ComicID order by comics.ComicSortName COLLATE NOCASE", start_char_args)
             else:
-                comiclist = myDB.select(f"SELECT * FROM comics {start_char_where_clause} GROUP BY ComicID order by ComicSortName COLLATE NOCASE")
+                comiclist = myDB.select(f"SELECT * FROM comics {start_char_where_clause} GROUP BY ComicID order by ComicSortName COLLATE NOCASE", start_char_args)
         else:
             comiclist = []
-            comicref = myDB.selectone(f"SELECT comics.ComicID AS ComicID, comics.Have AS Have, comics.Total as Total, COUNT(totalAnnuals.IssueID) AS TotalAnnuals FROM comics LEFT JOIN annuals as totalAnnuals on totalAnnuals.ComicID = comics.ComicID WHERE comics.ComicID=? {start_char_where_clause} GROUP BY comics.ComicID", [refreshit]).fetchone()
+            comicref = myDB.selectone(f"SELECT comics.ComicID AS ComicID, comics.Have AS Have, comics.Total as Total, COUNT(totalAnnuals.IssueID) AS TotalAnnuals FROM comics LEFT JOIN annuals as totalAnnuals on totalAnnuals.ComicID = comics.ComicID WHERE comics.ComicID=? {start_char_where_clause} GROUP BY comics.ComicID", [refreshit] + start_char_args).fetchone()
             #refreshit is the ComicID passed from the Refresh Series to force/check numerical have totals
             comiclist.append({"ComicID":      comicref['ComicID'],
                               "Have":         comicref['Have'],
@@ -1160,7 +1164,7 @@ def havetotals(refreshit=None, start_char_filter=None):
                         comictype = comic['Corrected_Type']
                     else:
                         comictype = comictype
-            except:
+            except Exception:
                 comictype = None
 
             if any([comic['ComicVersion'] == None, comic['ComicVersion'] == 'None', comic['ComicVersion'] == '']):
@@ -1253,7 +1257,7 @@ def IssueDetails(filelocation, IssueID=None, justinfo=False, comicname=None):
                         issuetag = 'xml'
                         metadata_type = 'comicinfo.xml'
                         break
-        except:
+        except Exception:
             metadata_info = {'metadata_source': None,
                              'metadata_type': None}
             logger.info('ERROR. Unable to properly retrieve the cover for displaying. It\'s probably best to re-tag this file.')
@@ -1265,7 +1269,7 @@ def IssueDetails(filelocation, IssueID=None, justinfo=False, comicname=None):
         try:
             dz = zipfile.ZipFile(filelocation, 'r')
             data = dz.comment
-        except:
+        except Exception:
             metadata_info = {'metadata_source': 'ComicVine',
                              'metadata_type': None}
             logger.warn('Unable to extract any metadata from within file.')
@@ -1295,23 +1299,23 @@ def IssueDetails(filelocation, IssueID=None, justinfo=False, comicname=None):
         for result in results:
             try:
                 issue_title = result.getElementsByTagName('Title')[0].firstChild.wholeText
-            except:
+            except Exception:
                 issue_title = "None"
             try:
                 series_title = result.getElementsByTagName('Series')[0].firstChild.wholeText
-            except:
+            except Exception:
                 series_title = "None"
             try:
                 series_volume = result.getElementsByTagName('Volume')[0].firstChild.wholeText
-            except:
+            except Exception:
                 series_volume = "None"
             try:
                 issue_number = result.getElementsByTagName('Number')[0].firstChild.wholeText
-            except:
+            except Exception:
                 issue_number = "None"
             try:
                 summary = result.getElementsByTagName('Summary')[0].firstChild.wholeText
-            except:
+            except Exception:
                 summary = "None"
 
             if '*List' in summary:
@@ -1321,7 +1325,7 @@ def IssueDetails(filelocation, IssueID=None, justinfo=False, comicname=None):
                 # (ie. 00a.jpg / 00d.jpg  - when there's a Cover A or a Cover D listed)
             try:
                 notes = result.getElementsByTagName('Notes')[0].firstChild.wholeText  #IssueID is in here
-            except:
+            except Exception:
                 notes = "None"
             else:
                 if 'CMXID' in notes:
@@ -1334,55 +1338,55 @@ def IssueDetails(filelocation, IssueID=None, justinfo=False, comicname=None):
                                  'metadata_type': 'comicinfo.xml'}
             try:
                 year = result.getElementsByTagName('Year')[0].firstChild.wholeText
-            except:
+            except Exception:
                 year = "None"
             try:
                 month = result.getElementsByTagName('Month')[0].firstChild.wholeText
-            except:
+            except Exception:
                 month = "None"
             try:
                 day = result.getElementsByTagName('Day')[0].firstChild.wholeText
-            except:
+            except Exception:
                 day = "None"
             try:
                 writer = result.getElementsByTagName('Writer')[0].firstChild.wholeText
-            except:
+            except Exception:
                 writer = None
             try:
                 penciller = result.getElementsByTagName('Penciller')[0].firstChild.wholeText
-            except:
+            except Exception:
                 penciller = None
             try:
                 inker = result.getElementsByTagName('Inker')[0].firstChild.wholeText
-            except:
+            except Exception:
                 inker = None
             try:
                 colorist = result.getElementsByTagName('Colorist')[0].firstChild.wholeText
-            except:
+            except Exception:
                 colorist = None
             try:
                 letterer = result.getElementsByTagName('Letterer')[0].firstChild.wholeText
-            except:
+            except Exception:
                 letterer = None
             try:
                 cover_artist = result.getElementsByTagName('CoverArtist')[0].firstChild.wholeText
-            except:
+            except Exception:
                 cover_artist = None
             try:
                 editor = result.getElementsByTagName('Editor')[0].firstChild.wholeText
-            except:
+            except Exception:
                 editor = None
             try:
                 publisher = result.getElementsByTagName('Publisher')[0].firstChild.wholeText
-            except:
+            except Exception:
                 publisher = "None"
             try:
                 webpage = result.getElementsByTagName('Web')[0].firstChild.wholeText
-            except:
+            except Exception:
                 webpage = "None"
             try:
                 pagecount = result.getElementsByTagName('PageCount')[0].firstChild.wholeText
-            except:
+            except Exception:
                 pagecount = 0
 
             #not used atm.
@@ -1419,35 +1423,35 @@ def IssueDetails(filelocation, IssueID=None, justinfo=False, comicname=None):
         dt = ast_data['ComicBookInfo/1.0']
         try:
             publisher = dt['publisher']
-        except:
+        except Exception:
             publisher = None
         try:
             year = dt['publicationYear']
-        except:
+        except Exception:
             year = None
         try:
             month = dt['publicationMonth']
-        except:
+        except Exception:
             month = None
         try:
             day = dt['publicationDay']
-        except:
+        except Exception:
             day = None
         try:
             issue_title = dt['title']
-        except:
+        except Exception:
             issue_title = None
         try:
             series_title = dt['series']
-        except:
+        except Exception:
             series_title = None
         try:
             issue_number = dt['issue']
-        except:
+        except Exception:
             issue_number = None
         try:
             summary = dt['comments']
-        except:
+        except Exception:
             summary = "None"
 
         editor = None
@@ -1461,12 +1465,12 @@ def IssueDetails(filelocation, IssueID=None, justinfo=False, comicname=None):
 
         try:
             series_volume = dt['volume']
-        except:
+        except Exception:
             series_volume = None
 
         try:
             t = dt['credits']
-        except:
+        except Exception:
             pass
         else:
             for cl in dt['credits']:
@@ -1497,15 +1501,15 @@ def IssueDetails(filelocation, IssueID=None, justinfo=False, comicname=None):
 
         try:
             notes = dt['notes']
-        except:
+        except Exception:
             notes = "None"
         try:
             webpage = dt['web']
-        except:
+        except Exception:
             webpage = "None"
         try:
             pagecount = dt['pagecount']
-        except:
+        except Exception:
             pagecount = "None"
 
     else:
@@ -1599,7 +1603,7 @@ def listLibrary(comicid=None):
             if row['ReleaseComicID'] is not None:
                 library[row['ReleaseComicID']] = {'comicid':   row['ComicID'],
                                                   'status':    row['Status']}
-        except:
+        except Exception:
             pass
 
     return library
@@ -1633,6 +1637,14 @@ def listoneoffs(weeknumber, year):
                         'weeknumber':  weeknumber,
                         'year':        year})
     return library
+
+def unique_id(make, used, attempts=1000):
+    """Generate an id with make() that isn't already in `used` (eg. random story-arc / issue-arc ids)."""
+    for _ in range(attempts):
+        candidate = make()
+        if candidate not in used:
+            return candidate
+    raise RuntimeError('Unable to generate a unique id after %s attempts' % attempts)
 
 def manualArc(issueid, reading_order, storyarcid):
     #import db
@@ -1686,7 +1698,8 @@ def manualArc(issueid, reading_order, storyarcid):
 
     import random
     if st_issueid is None:
-        st_issueid = str(storyarcid) + "_" + str(random.randint(1000,9999))
+        used = set(r[0] for r in myDB.select('SELECT IssueArcID FROM storyarcs WHERE IssueArcID IS NOT NULL'))
+        st_issueid = unique_id(lambda: str(storyarcid) + "_" + str(random.randint(1000,9999)), used)
     issnum = arcval['Issue_Number']
     issdate = str(arcval['Issue_Date'])
     storedate = str(arcval['Store_Date'])
@@ -1862,7 +1875,7 @@ def duplicate_filecheck(filename, ComicID=None, IssueID=None, StoryArcID=None, r
     if dupchk['Status'] == 'Downloaded' or dupchk['Status'] == 'Archived':
         try:
             dupsize = dupchk['ComicSize']
-        except:
+        except Exception:
             logger.info('[DUPECHECK] Duplication detection returned no hits as this is a new Snatch. This is not a duplicate.')
             rtnval = {'action':  "write"}
 
@@ -1913,15 +1926,15 @@ def duplicate_filecheck(filename, ComicID=None, IssueID=None, StoryArcID=None, r
                 rtnval = {'action':  "dupe_file",
                               'to_dupe': filename}
             elif all([fixed_file, fixed_db_file]):
-                ff_int = int(re.sub('[^0-9]', '', fixed_file).strip())
-                fdf_int = int(re.sub('[^0-9]', '', fixed_db_file).strip())
+                ff_int = int(re.sub('[^0-9]', '', fixed_file[0]).strip())
+                fdf_int = int(re.sub('[^0-9]', '', fixed_db_file[0]).strip())
                 if ff_int > fdf_int:
                     logger.info('[DUPECHECK] %s is a higher "Fixed" version (%s) that should be retained over existing version(%s). Bypassing filesize/filetype check.' % (fixed_file, fixed_db_file, filename))
                     fixed = True
                     rtnval = {'action':  "dupe_src",
                               'to_dupe': os.path.join(series['ComicLocation'], dupchk['Location'])}
                 else:
-                    logger.info('[DUPECHECK] %s is a higher "Fixed" version (%s) that should be retained over existing version(%s). Bypassing filesize/filetype check.' % (fixed_db_file, fixed_file, os.path.join(series['ComicLocation'], dupehk['Location'])))
+                    logger.info('[DUPECHECK] %s is a higher "Fixed" version (%s) that should be retained over existing version(%s). Bypassing filesize/filetype check.' % (fixed_db_file, fixed_file, os.path.join(series['ComicLocation'], dupchk['Location'])))
                     fixed = True
                     rtnval = {'action':  "dupe_file",
                               'to_dupe': filename}
@@ -2284,7 +2297,7 @@ def conversion(value):
     if type(value) == str:
         try:
             value = value.decode('utf-8')
-        except:
+        except Exception:
             value = value.decode('windows-1252')
     return value
 
@@ -2329,10 +2342,10 @@ def cleanHost(host, protocol = True, ssl = False, username = None, password = No
         try:
             auth = re.findall('^(?:.+?//)(.+?):(.+?)@(?:.+)$', host)
             if auth:
-                log.error('Cleanhost error: auth already defined in url: %s, please remove BasicAuth from url.', host)
+                logger.error('Cleanhost error: auth already defined in url: %s, please remove BasicAuth from url.' % host)
             else:
                 host = host.replace('://', '://%s:%s@' % (username, password), 1)
-        except:
+        except Exception:
             pass
 
     host = host.rstrip('/ ')
@@ -2373,6 +2386,7 @@ def checkthe_id(comicid=None, up_vals=None):
         myDB.upsert("ref32p", newVal, ctrlVal)
 
 def updatearc_locs(storyarcid, issues):
+    module = '[STORY-ARC LOCATIONS]'
     #import db
     myDB = db.DBConnection()
     issuelist = []
@@ -2400,7 +2414,7 @@ def updatearc_locs(storyarcid, issues):
                         else:
                             logger.fdebug(module + ' file does not exist in location: ' + pathsrc + '. Cannot validate location - some options will not be available for this item.')
                             continue
-                    except:
+                    except Exception:
                         continue
 
 #                update_iss.append({'IssueID':    chk['IssueID'],
@@ -2682,7 +2696,7 @@ def torrentinfo(issueid=None, torrent_hash=None, download=False, monitor=False):
                             logger.fdebug('New_Filepath: %s' % new_filepath)
                             shutil.copy(torrent_path, new_filepath)
                             torrent_info['copied_filepath'] = new_filepath
-                        except:
+                        except Exception:
                             logger.warn('Unexpected Error: %s' % sys.exc_info()[0])
                             logger.warn('Unable to create temporary directory to perform meta-tagging. Processing cannot continue with given item at this time.')
                             torrent_info['copied_filepath'] = torrent_path
@@ -2710,7 +2724,8 @@ def weekly_info(week=None, year=None, current=None):
         c_weeknumber = week
         c_weekyear = year
 
-    if week:
+    if week is not None and week != '':
+        # (week 0 is a real week - don't treat it as 'no week given')
         weeknumber = int(week)
         year = int(year)
     else:
@@ -2779,12 +2794,13 @@ def weekly_info(week=None, year=None, current=None):
         prev_week = int(weeknumber) - 1
         prev_year = year
         if prev_week < 0:
-            prev_week = 52
             prev_year = int(year) - 1
+            # the last %U week of the previous year - usually 52, but 53 in some years (eg. 2028)
+            prev_week = int(date(prev_year, 12, 31).strftime('%U'))
 
     next_week = int(weeknumber) + 1
     next_year = year
-    if next_week > 52:
+    if next_week > int(date(int(year), 12, 31).strftime('%U')):
         next_year = int(year) + 1
         if all([weeknumber == 52, year == 2020]):
             # make sure the next arrow will hit the correct week in the following year.
@@ -2802,7 +2818,7 @@ def weekly_info(week=None, year=None, current=None):
     try:
         con_startweek = "" + startweek.strftime(date_fmt)
         con_endweek = "" + endweek.strftime(date_fmt)
-    except:
+    except Exception:
         con_startweek = "" + startweek.strftime(date_fmt)
         con_endweek = "" + endweek.strftime(date_fmt)
 
@@ -2934,35 +2950,35 @@ def script_env(mode, vars):
                     mylar_env['mylar_comicid'] = vars['comicinfo']['comicid']  #comicid/issueid are unknown for one-offs (should be fixable tho)
                 else:
                     mylar_env['mylar_comicid'] = 'None'
-            except:
+            except Exception:
                 pass
             try:
                 if vars['comicinfo']['issueid'] is not None:
                     mylar_env['mylar_issueid'] = vars['comicinfo']['issueid']
                 else:
                     mylar_env['mylar_issueid'] = 'None'
-            except:
+            except Exception:
                 pass
             try:
                 if vars['comicinfo']['issuearcid'] is not None:
                     mylar_env['mylar_issuearcid'] = vars['comicinfo']['issuearcid']
                 else:
                     mylar_env['mylar_issuearcid'] = 'None'
-            except:
+            except Exception:
                 pass
             mylar_env['mylar_comicname'] = vars['comicinfo']['comicname']
             mylar_env['mylar_issuenumber'] = str(vars['comicinfo']['issuenumber'])
             try:
                 mylar_env['mylar_comicvolume'] = str(vars['comicinfo']['volume'])
-            except:
+            except Exception:
                 pass
             try:
                 mylar_env['mylar_seriesyear'] = str(vars['comicinfo']['seriesyear'])
-            except:
+            except Exception:
                 pass
             try:
                 mylar_env['mylar_issuedate'] = str(vars['comicinfo']['issuedate'])
-            except:
+            except Exception:
                 pass
 
         mylar_env['mylar_release_pack'] = str(vars['pack'])
@@ -3029,10 +3045,16 @@ def get_the_hash(filepath):
     logger.info('Hash of file : ' + thehash)
     return {'hash':     thehash}
 
+def provider_block_key(site):
+    """Search code refers to the same provider as 'Name', 'Name (newznab)' and 'Name (newznab) [RSS]' -
+    reduce them to one name so a block recorded under one form is honoured under the others."""
+    site = re.sub(r'\s*\[RSS\]\s*$', '', str(site))
+    return re.sub(r'\s+\((newznab|torznab)\)\s*$', '', site, flags=re.I).strip()
+
 def block_provider_check(site, simple=True, force=False):
     timenow = int(time.time())
-    for prov in mylar.PROVIDER_BLOCKLIST:
-        if prov['site'] == site:
+    for prov in list(mylar.PROVIDER_BLOCKLIST):
+        if provider_block_key(prov['site']) == provider_block_key(site):
             if force is True:
                 mylar.PROVIDER_BLOCKLIST.remove(prov)
                 if simple is True:
@@ -3060,8 +3082,9 @@ def disable_provider(site, reason=None, delay=0):
             delay = 3600
     mins = int(delay / 60) + (delay % 60 > 0)
     logger.info('Temporarily blocking provider %s for %s minutes...'% (site, mins))
-    for entry in mylar.PROVIDER_BLOCKLIST:
-        if entry['site'] == site:
+    site = provider_block_key(site)
+    for entry in list(mylar.PROVIDER_BLOCKLIST):
+        if provider_block_key(entry['site']) == site:
             mylar.PROVIDER_BLOCKLIST.remove(entry)
     newentry = {'site': site, 'resume': int(time.time()) + delay, 'reason': reason}
     mylar.PROVIDER_BLOCKLIST.append(newentry)
@@ -3217,7 +3240,7 @@ def job_management(write=False, job=None, last_run_completed=None, current_run=N
         #logger.fdebug('jobinfo: %s' % jobinfo)
         try:
             jobtimetmp = jobinfo.split('at: ')[1].split('.')[0].strip()
-        except:
+        except Exception:
             jobtime = None
         else:
             if next_the_run is False:
@@ -3240,10 +3263,7 @@ def job_management(write=False, job=None, last_run_completed=None, current_run=N
                            'status': sched_status})
 
     if not write:
-        if len(jobresults) == 0:
-            return monitors
-        else:
-            return jobresults
+        return jobresults
     else:
         if job is None:
             for x in jobresults:
@@ -3526,7 +3546,7 @@ def getImage(comicid, url, issueid=None, thumbnail_path=None, apicall=False, ove
     if apicall is False:
         logger.info('Attempting to retrieve the comic image for series')
     try:
-        r = requests.get(url, params=None, stream=True, verify=mylar.CONFIG.CV_VERIFY, headers=mylar.CV_HEADERS)
+        r = requests.get(url, params=None, stream=True, verify=mylar.CONFIG.CV_VERIFY, headers=mylar.CV_HEADERS, timeout=(30, 90))
     except Exception as e:
         if apicall is False:
             logger.warn('[ERROR: %s] Unable to download image from CV URL link: %s' % (e, url))
@@ -3954,6 +3974,41 @@ def statusChange(status_from, status_to, comicid=None, bulk=False, api=True):
 
     return rtnline
 
+def verified_transfer(src, dst, move=False):
+    """Copy or move src to dst without ever leaving a partial file at dst.
+
+    A same-filesystem move is a single atomic rename. Otherwise the data is copied to a
+    temporary name beside dst, its size checked, and only then renamed into place - so a full
+    disk or dropped network share can't leave a truncated comic in the library, and (for a move)
+    the source is only removed once the copy is known to be complete."""
+    src_size = os.path.getsize(src)
+    if move:
+        try:
+            os.replace(src, dst)
+            return
+        except OSError:
+            # different filesystem / share - fall back to copy + delete, like shutil.move
+            pass
+    tmp = '%s.mylar-part' % dst
+    try:
+        if move:
+            shutil.copy2(src, tmp)
+        else:
+            shutil.copy(src, tmp)
+        copied = os.path.getsize(tmp)
+        if copied != src_size:
+            raise OSError('copy of %s is incomplete (%s of %s bytes)' % (src, copied, src_size))
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    if move:
+        os.remove(src)
+
 def file_ops(path,dst,arc=False,one_off=False,multiple=False):
 #    # path = source path + filename
 #    # dst = destination path + filename
@@ -3978,8 +4033,7 @@ def file_ops(path,dst,arc=False,one_off=False,multiple=False):
 
     if action_op == 'copy' or (arc is True and any([action_op == 'copy', action_op == 'move'])):
         try:
-            shutil.copy( path , dst )
-#        if crc_check == mylar.filechecker.crc(dst):
+            verified_transfer(path, dst, move=False)
         except Exception as e:
             logger.error('[%s] error : %s' % (action_op, e))
             return False
@@ -3987,128 +4041,84 @@ def file_ops(path,dst,arc=False,one_off=False,multiple=False):
 
     elif action_op == 'move':
         try:
-            shutil.move( path , dst )
-#        if crc_check == mylar.filechecker.crc(dst):
+            verified_transfer(path, dst, move=True)
         except Exception as e:
             logger.error('[MOVE] error : %s' % e)
             return False
         return True
 
     elif any([action_op == 'hardlink', action_op == 'softlink']):
-        if 'windows' not in mylar.OS_DETECT.lower():
-            # if it's an arc, then in needs to go reverse since we want to keep the src files (in the series directory)
-            if action_op == 'hardlink':
-                import sys
+        # os.link / os.symlink are supported on Windows too (symlinks need Developer Mode or admin rights);
+        # any failure drops down to copy mode below.
+        # if it's an arc, then in needs to go reverse since we want to keep the src files (in the series directory)
+        if action_op == 'hardlink':
+            import sys
 
-                # Open a file
-                try:
-                    fd = os.open( path, os.O_RDWR|os.O_CREAT )
-                    os.close( fd )
+            # Open a file
+            try:
+                fd = os.open( path, os.O_RDWR|os.O_CREAT )
+                os.close( fd )
 
-                    # Now create another copy of the above file.
-                    os.link( path, dst )
-                    logger.info('Created hard link successfully!!')
-                except OSError as e:
-                    if e.errno == errno.EXDEV:
-                        logger.warn('[' + str(e) + '] Hardlinking failure. Could not create hardlink - dropping down to copy mode so that this operation can complete. Intervention is required if you wish to continue using hardlinks.')
-                        try:
-                            shutil.copy( path, dst )
-                            logger.fdebug('Successfully copied file to : ' + dst)
-                            return True
-                        except Exception as e:
-                            logger.error('[COPY] error : %s' % e)
-                            return False
-                    else:
-                        logger.warn('[' + str(e) + '] Hardlinking failure. Could not create hardlink - Intervention is required if you wish to continue using hardlinks.')
-                        return False
-
-                hardlinks = os.lstat( dst ).st_nlink
-                if hardlinks > 1:
-                    logger.info('Created hard link [' + str(hardlinks) + '] successfully!! (' + dst + ')')
-                else:
-                    logger.warn('Hardlink cannot be verified. You should probably verify that it is created properly.')
-
-                return True
-
-            elif action_op == 'softlink':
-                try:
-                    #first we need to copy the file to the new location, then create the symlink pointing from new -> original
-                    if not arc:
-                        shutil.move( path, dst )
-                        if os.path.lexists( path ):
-                            os.remove( path )
-                        if softlink_type == 'absolute':
-                            os.symlink( dst, path )
-                            logger.fdebug('Successfully created softlink [' + dst + ' --> ' + path + ']')
-                        else:
-                            os.symlink(os.path.relpath(dst, os.path.dirname(path)), path)
-                            logger.fdebug('Successfully created (relative) softlink [' + os.path.relpath(dst, os.path.dirname(path)) + ' --> ' + path + ']')
-
-                    else:
-                        if softlink_type == 'absolute':
-                            os.symlink( path, dst )
-                            logger.fdebug('Successfully created softlink [' + path + ' --> ' + dst + ']')
-                        else:
-                            os.symlink(os.path.relpath(path, os.path.dirname(dst)), dst)
-                            logger.fdebug('Successfully created (relative) softlink [' + os.path.relpath(path, os.path.dirname(dst)) + ' --> ' + dst + ']')
-                except OSError as e:
-                    #if e.errno == errno.EEXIST:
-                    #    os.remove(dst)
-                    #    os.symlink( path, dst )
-                    #else:
-                    logger.warn('[' + str(e) + '] Unable to create symlink. Dropping down to copy mode so that this operation can continue.')
+                # Now create another copy of the above file.
+                os.link( path, dst )
+                logger.info('Created hard link successfully!!')
+            except OSError as e:
+                if e.errno == errno.EXDEV:
+                    logger.warn('[' + str(e) + '] Hardlinking failure. Could not create hardlink - dropping down to copy mode so that this operation can complete. Intervention is required if you wish to continue using hardlinks.')
                     try:
-                        shutil.copy( dst, path )
-                        logger.fdebug('Successfully copied file [' + dst + ' --> ' + path + ']')
+                        shutil.copy( path, dst )
+                        logger.fdebug('Successfully copied file to : ' + dst)
+                        return True
                     except Exception as e:
                         logger.error('[COPY] error : %s' % e)
                         return False
+                else:
+                    logger.warn('[' + str(e) + '] Hardlinking failure. Could not create hardlink - Intervention is required if you wish to continue using hardlinks.')
+                    return False
 
-                return True
+            hardlinks = os.lstat( dst ).st_nlink
+            if hardlinks > 1:
+                logger.info('Created hard link [' + str(hardlinks) + '] successfully!! (' + dst + ')')
+            else:
+                logger.warn('Hardlink cannot be verified. You should probably verify that it is created properly.')
 
-        else:
-            #Not ready just yet.
-            pass
+            return True
 
-            #softlinks = shortcut (normally junctions are called softlinks, but for this it's being called a softlink)
-            #hardlinks = MUST reside on the same drive as the original
-            #junctions = not used (for directories across same machine only but different drives)
-
-            #option 1
-            #this one needs to get tested
-            #import ctypes
-            #kdll = ctypes.windll.LoadLibrary("kernel32.dll")
-            #kdll.CreateSymbolicLinkW(path, dst, 0)
-
-            #option 2
-            if mylar.CONFIG.FILE_OPTS == 'hardlink':
-                try:
-                    os.system(r'mklink /H dst path')
-                    logger.fdebug('Successfully hardlinked file [' + dst + ' --> ' + path + ']')
-                except OSError as e:
-                    logger.warn('[' + e + '] Unable to create symlink. Dropping down to copy mode so that this operation can continue.')
-                    try:
-                        shutil.copy( dst, path )
-                        logger.fdebug('Successfully copied file [' + dst + ' --> ' + path + ']')
-                    except:
-                        return False
-
-            elif mylar.CONFIG.FILE_OPTS == 'softlink':  #ie. shortcut.
-                try:
+        elif action_op == 'softlink':
+            try:
+                #first we need to copy the file to the new location, then create the symlink pointing from new -> original
+                if not arc:
                     shutil.move( path, dst )
                     if os.path.lexists( path ):
                         os.remove( path )
-                    os.system(r'mklink dst path')
-                    logger.fdebug('Successfully created symlink [' + dst + ' --> ' + path + ']')
-                except OSError as e:
-                    raise e
-                    logger.warn('[' + e + '] Unable to create softlink. Dropping down to copy mode so that this operation can continue.')
-                    try:
-                        shutil.copy( dst, path )
-                        logger.fdebug('Successfully copied file [' + dst + ' --> ' + path + ']')
-                    except:
-                        return False
+                    if softlink_type == 'absolute':
+                        os.symlink( dst, path )
+                        logger.fdebug('Successfully created softlink [' + dst + ' --> ' + path + ']')
+                    else:
+                        os.symlink(os.path.relpath(dst, os.path.dirname(path)), path)
+                        logger.fdebug('Successfully created (relative) softlink [' + os.path.relpath(dst, os.path.dirname(path)) + ' --> ' + path + ']')
 
+                else:
+                    if softlink_type == 'absolute':
+                        os.symlink( path, dst )
+                        logger.fdebug('Successfully created softlink [' + path + ' --> ' + dst + ']')
+                    else:
+                        os.symlink(os.path.relpath(path, os.path.dirname(dst)), dst)
+                        logger.fdebug('Successfully created (relative) softlink [' + os.path.relpath(path, os.path.dirname(dst)) + ' --> ' + dst + ']')
+            except OSError as e:
+                #if e.errno == errno.EEXIST:
+                #    os.remove(dst)
+                #    os.symlink( path, dst )
+                #else:
+                logger.warn('[' + str(e) + '] Unable to create symlink. Dropping down to copy mode so that this operation can continue.')
+                try:
+                    shutil.copy( dst, path )
+                    logger.fdebug('Successfully copied file [' + dst + ' --> ' + path + ']')
+                except Exception as e:
+                    logger.error('[COPY] error : %s' % e)
+                    return False
+
+            return True
 
     else:
         return False
@@ -4409,7 +4419,7 @@ def issue_number_parser(issue_no, zero_padding=None, issue_id= None, from_data_s
     try:
         if issue_no.isdigit():
             return IssueNumber(issue_number_to_int(int(issue_no)),format_issue_number(issue_no,zero_padding) if pretty_string else None, legacy_issue)
-    except:
+    except Exception:
         if issue_no is None:
             return IssueNumber(999999999999999,'999999999999999')
         
@@ -4417,7 +4427,7 @@ def issue_number_parser(issue_no, zero_padding=None, issue_id= None, from_data_s
             test_issue_no = str(issue_no)
             if test_issue_no.isdigit():
                 return IssueNumber(issue_number_to_int(int(test_issue_no)),format_issue_number(test_issue_no,zero_padding) if pretty_string else None, legacy_issue)
-        except:
+        except Exception:
             return IssueNumber(999999999999999,'999999999999999')
 
     # - Filename safety characters

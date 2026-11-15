@@ -19,6 +19,7 @@ import requests
 import bencode
 import hashlib
 import io
+from base64 import b16encode, b32decode
 
 import mylar
 from mylar import logger
@@ -65,7 +66,7 @@ class utorrentclient(object):
             d = open(filepath, 'rb')
             tordata = d.read()
             d.close()
-        except:
+        except Exception:
             logger.warn('Unable to load torrent file. Aborting at this time.')
             return 'fail'
 
@@ -85,7 +86,7 @@ class utorrentclient(object):
             if mylar.CONFIG.UTORRENT_LABEL:
                 try:
                     self.setlabel(hash)
-                except:
+                except Exception:
                     logger.warn('Unable to set label for torrent.')
             return hash
         else:
@@ -107,7 +108,7 @@ class utorrentclient(object):
             if mylar.CONFIG.UTORRENT_LABEL:
                 try:
                     self.setlabel(hash)
-                except:
+                except Exception:
                     logger.warn('Unable to set label for torrent.')
             return hash
         else:

@@ -19,7 +19,10 @@ import datetime
 import re
 import shlex
 import time
+import threading
+import traceback
 import logging
+from queue import Queue
 import json
 import subprocess
 import urllib.request, urllib.error, urllib.parse
@@ -29,6 +32,51 @@ from xml.dom.minidom import parseString
 import mylar
 
 from mylar import logger, db, helpers, updater, notifiers, filechecker, weeklypull, getimage
+
+
+# how long an API/DDL post-processing run waits for another one to finish before giving up
+PP_LOCK_WAIT = 60 * 60
+_apilock_guard = threading.Lock()
+
+
+def _acquire_apilock(wait=0):
+    """Atomically take mylar.APILOCK, optionally waiting up to `wait` seconds for it."""
+    deadline = time.time() + wait
+    while True:
+        with _apilock_guard:
+            if not mylar.APILOCK:
+                mylar.APILOCK = True
+                return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(2)
+
+
+
+def is_meta_cache_dir(path):
+    """True only for a metatagging work folder (tempfile.mkdtemp(prefix='mylar_', dir=CACHE_DIR)).
+
+    tidyup empties this folder, so it must never match a download folder that merely has
+    'mylar_' somewhere in its path."""
+    if not path or not mylar.CONFIG.CACHE_DIR or not os.path.isdir(path):
+        return False
+    path = os.path.realpath(path.rstrip('/\\'))
+    return (os.path.basename(path).startswith('mylar_')
+            and os.path.dirname(path) == os.path.realpath(mylar.CONFIG.CACHE_DIR))
+
+class _ResultQueue(object):
+    """Wraps the caller's queue and records whether a result has been put on it."""
+
+    def __init__(self, queue):
+        self._queue = queue
+        self.result_sent = False
+
+    def put(self, item, *args, **kwargs):
+        self.result_sent = True
+        return self._queue.put(item, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._queue, name)
 
 class PostProcessor(object):
     """
@@ -59,15 +107,16 @@ class PostProcessor(object):
         else:
             self.module = '[POST-PROCESSING]'
 
-        if queue:
-            self.queue = queue
+        # results are always reported through this queue - wrapped so Process() can tell
+        # whether a result was produced and supply one if the run ended without it
+        self.queue = _ResultQueue(queue if queue else Queue())
 
-        if mylar.APILOCK is True:
-            return {'status':  'IN PROGRESS'}
-
+        self._owns_lock = False
         if apicall is True:
             self.apicall = True
-            mylar.APILOCK = True
+            # API / DDL runs are serialised through mylar.APILOCK - take it now if it is free,
+            # otherwise Process() waits for the current run to release it
+            self._owns_lock = _acquire_apilock()
         else:
             self.apicall = False
 
@@ -231,13 +280,18 @@ class PostProcessor(object):
                 else:
                     dump_folder = mylar.CONFIG.DUPLICATE_DUMP
 
+                dump_path = os.path.join(dump_folder, file_to_move)
+                if os.path.exists(dump_path):
+                    # never overwrite an earlier duplicate that is still waiting for manual review
+                    base, ext = os.path.splitext(file_to_move)
+                    dump_path = os.path.join(dump_folder, '%s.%s%s' % (base, datetime.datetime.now().strftime('%Y%m%d%H%M%S'), ext))
                 try:
-                    shutil.move(path_to_move, os.path.join(dump_folder, file_to_move))
+                    shutil.move(path_to_move, dump_path)
                 except (OSError, IOError):
-                    logger.warn('[DUPLICATE-CLEANUP] Failed to move %s ... to ... %s' % (path_to_move, os.path.join(dump_folder, file_to_move)))
+                    logger.warn('[DUPLICATE-CLEANUP] Failed to move %s ... to ... %s' % (path_to_move, dump_path))
                     return False
 
-                logger.warn('[DUPLICATE-CLEANUP] Successfully moved %s ... to ... %s' % (path_to_move, os.path.join(dump_folder, file_to_move)))
+                logger.warn('[DUPLICATE-CLEANUP] Successfully moved %s ... to ... %s' % (path_to_move, dump_path))
                 return True
 
     def tidyup(self, odir=None, del_nzbdir=False, sub_path=None, cacheonly=False, filename=None):
@@ -346,7 +400,7 @@ class PostProcessor(object):
                             self._log('Failed to remove temporary directory: ' + tmp_folder)
                             logger.error('%s %s not empty. Skipping removal of directory - this will either be caught in further post-processing or it will have to be manually deleted.' % (self.module, tmp_folder))
 
-            if mylar.CONFIG.ENABLE_META and all([os.path.isdir(odir), 'mylar_' in odir]):
+            if mylar.CONFIG.ENABLE_META and odir is not None and is_meta_cache_dir(odir):
                 #Regardless of the copy/move operation, we need to delete the files from within the cache directory, then remove the cache directory itself for the given issue.
                 #sometimes during a meta, it retains the cbr as well after conversion depending on settings. Make sure to delete too thus the 'walk'.
                 for filename in os.listdir(odir):
@@ -369,6 +423,35 @@ class PostProcessor(object):
 
 
     def Process(self):
+        """Run post-processing. Whatever happens inside, the API lock taken for this run is
+        released and a result is placed on the queue, so neither the post-processing queue nor a
+        caller waiting on the queue can be left hanging."""
+        try:
+            if self.apicall and not self._owns_lock:
+                self._owns_lock = _acquire_apilock(wait=PP_LOCK_WAIT)
+                if not self._owns_lock:
+                    logger.warn('%s Another post-processing run has held the lock for over %s minutes - not starting %s.'
+                                % (self.module, PP_LOCK_WAIT // 60, self.nzb_name))
+                    self.valreturn.append({"self.log": self.log, "mode": 'stop'})
+                    return self.queue.put(self.valreturn)
+            return self._process()
+        except Exception as e:
+            logger.error('%s Post-processing of %s [%s] failed unexpectedly: %s' % (self.module, self.nzb_name, self.nzb_folder, e))
+            logger.error(traceback.format_exc())
+            self._log('Post-Processing failed unexpectedly: %s' % e)
+        finally:
+            self._release_apilock()
+            if not self.queue.result_sent:
+                self.valreturn.append({"self.log": self.log, "mode": 'stop'})
+                self.queue.put(self.valreturn)
+
+    def _release_apilock(self):
+        # only the run that took the lock may release it
+        if self._owns_lock:
+            mylar.APILOCK = False
+            self._owns_lock = False
+
+    def _process(self):
             module = self.module
             self._log('nzb name: %s' % self.nzb_name)
             self._log('nzb folder: %s' % self.nzb_folder)
@@ -1036,7 +1119,7 @@ class PostProcessor(object):
                             if not issuechk:
                                 try:
                                     logger.fdebug('%s No corresponding issue #%s found for %s' % (module, temploc, cs['ComicID']))
-                                except:
+                                except Exception:
                                     continue
                                 #check the last refresh date of the series, and if > than an hr try again:
                                 c_date = cs['LastUpdated']
@@ -1054,7 +1137,7 @@ class PostProcessor(object):
                                 try:
                                     updater.dbUpdate([cs['ComicID']])
                                     logger.fdebug('%s Succssfully refreshed series - now re-querying against new data for issue #%s.' % (module, temploc))
-                                except:
+                                except Exception:
                                     logger.error('%s %s failed to update comic.' % (module, cs['ComicName']))
                                     continue
 
@@ -1083,7 +1166,7 @@ class PostProcessor(object):
                                         else:
                                             monthval = isc['ReleaseDate']
                                             watch_issueyear = isc['ReleaseDate'][:4]
-                                    except:
+                                    except Exception:
                                         monthval = isc['ReleaseDate']
                                         watch_issueyear = isc['ReleaseDate'][:4]
 
@@ -1095,7 +1178,7 @@ class PostProcessor(object):
                                         else:
                                             monthval = isc['IssueDate']
                                             watch_issueyear = isc['IssueDate'][:4]
-                                    except:
+                                    except Exception:
                                         monthval = isc['IssueDate']
                                         watch_issueyear = isc['IssueDate'][:4]
 
@@ -1174,9 +1257,10 @@ class PostProcessor(object):
                                         for x in alt_list:
                                             if x['AS_DyComicName'] == cs['DynamicName']:
                                                 alts = x['AS_Alt']
-                                        alt_listing = [True if x.lower() == dynamic_seriesname else False for x in alts]
+                                        # alternate names keep their '|' separators/spaces - normalise them the same way as dynamic_seriesname
+                                        alt_listing = [re.sub(r'[\|\s]', '', x.lower()).strip() == dynamic_seriesname for x in alts]
 
-                                        if any([cs['DynamicName'] == dynamic_seriesname, alt_listing]) and all([cs['WatchValues']['Type'] != 'TPB', cs['WatchValues']['Type'] != 'GN', cs['WatchValues']['Type'] != 'HC', cs['WatchValues']['Type'] != 'One-Shot']):
+                                        if any([cs['DynamicName'] == dynamic_seriesname, any(alt_listing)]) and all([cs['WatchValues']['Type'] != 'TPB', cs['WatchValues']['Type'] != 'GN', cs['WatchValues']['Type'] != 'HC', cs['WatchValues']['Type'] != 'One-Shot']):
                                             logger.fdebug('name match exact : %s - %s' % (cs['DynamicName'], dynamic_seriesname))
                                             test = myDB.selectone('SELECT Comic, DynamicName, Issue, weeknumber, year FROM weekly WHERE ComicID = ? ORDER BY year DESC, CAST(weeknumber AS INTEGER) DESC', [cs['ComicID']]).fetchone()
                                             if test:
@@ -1192,29 +1276,30 @@ class PostProcessor(object):
                                                 logger.fdebug('week_dynamicname: %s / dynamic_seriesname: %s' % (week_dynamicname,dynamic_seriesname))
                                                 logger.fdebug('week_intissue: %s / fcdigit: %s' % (week_intissue, fcdigit))
                                                 logger.fdebug('last issue for series listed as #%s in week %s, %s' % (week_issue, test[3], test[4]))
-                                                if any([week_dynamicname == dynamic_seriesname, alt_listing]):
-                                                    if any(['Present' in cs['ComicPublished'], watch_values['ForceContinuing'] is True]):
-                                                        if week_intissue == fcdigit:
-                                                            logger.fdebug('Matched exactly on Series Title, IssueNumber, present on the pull.')
-                                                            second_check = True
-                                                        else:
-                                                            logger.fdebug('Matched to Series Title - but Issue Number is not on pull and series is ongoing. Bypassing this check to let the dates verify.')
-                                                            second_check = True
+                                                # the pull entry was looked up by ComicID, so it is this series even when the pull lists it under a
+                                                # different title (eg. a subtitle) - a title mismatch here must not reject the file.
+                                                if week_dynamicname != dynamic_seriesname and not any(alt_listing):
+                                                    logger.fdebug('Pull-list title %s differs from filename title %s, but the pull entry is linked to ComicID %s - treating it as the same series.' % (week_dynamicname, dynamic_seriesname, cs['ComicID']))
+                                                if any(['Present' in cs['ComicPublished'], watch_values['ForceContinuing'] is True]):
+                                                    if week_intissue == fcdigit:
+                                                        logger.fdebug('Matched exactly on Series Title, IssueNumber, present on the pull.')
+                                                        second_check = True
                                                     else:
-                                                        # only worry about the last 2 weeks of the pull (basically where the data might be available due to CV being late / not updatin$
-                                                        tmp_weeknumber = int(test[3])
-                                                        tmp_weekyear = int(test[4])
-                                                        #logger.info('tmp_weeknumber: %s / tmp_weekyear: %s' % (tmp_weeknumber, tmp_weekyear))
-                                                        #logger.info('mylar.currentyear: %s / mylar.current_weeknumber: %s' % (mylar.CURRENT_YEAR, mylar.CURRENT_WEEKNUMBER))
-                                                        # will have to modify the line below to acocmodate when the current year changes and the weeknumber flips back to 0/1.
-                                                        # migth need to extend +2 to +4 so that it covers the entire month
-                                                        if (tmp_weekyear == int(mylar.CURRENT_YEAR)) and tmp_weeknumber + 2 >= int(mylar.CURRENT_WEEKNUMBER):
-                                                            logger.fdebug('%s %s should have current weekly data if this was an ongoing publication.' % (watchmatch['series_name'], watchmatch['justthedigits']))
-                                                            second_check = False
-                                                        else:
-                                                            second_check = True
+                                                        logger.fdebug('Matched to Series Title - but Issue Number is not on pull and series is ongoing. Bypassing this check to let the dates verify.')
+                                                        second_check = True
                                                 else:
-                                                    logger.fdebug('%s %s in filename don\'t match up to what\'s in the dB %s %s [%s]' % (watchmatch['series_name'], watchmatch['justthedigits'], week_comic, week_issue, cs['ComicID']))
+                                                    # only worry about the last 2 weeks of the pull (basically where the data might be available due to CV being late / not updatin$
+                                                    tmp_weeknumber = int(test[3])
+                                                    tmp_weekyear = int(test[4])
+                                                    #logger.info('tmp_weeknumber: %s / tmp_weekyear: %s' % (tmp_weeknumber, tmp_weekyear))
+                                                    #logger.info('mylar.currentyear: %s / mylar.current_weeknumber: %s' % (mylar.CURRENT_YEAR, mylar.CURRENT_WEEKNUMBER))
+                                                    # will have to modify the line below to acocmodate when the current year changes and the weeknumber flips back to 0/1.
+                                                    # migth need to extend +2 to +4 so that it covers the entire month
+                                                    if (tmp_weekyear == int(mylar.CURRENT_YEAR)) and tmp_weeknumber + 2 >= int(mylar.CURRENT_WEEKNUMBER):
+                                                        logger.fdebug('%s %s should have current weekly data if this was an ongoing publication.' % (watchmatch['series_name'], watchmatch['justthedigits']))
+                                                        second_check = False
+                                                    else:
+                                                        second_check = True
                                             else:
                                                 if any(['Present' not in cs['ComicPublished'], watch_values['ForceContinuing'] is True, helpers.now()[:4] not in cs['ComicPublished']]):
                                                     logger.fdebug('%s %s is not part of an ongoing publication. Bypassing this check and letting the dates verify below' % (watchmatch['series_name'],watchmatch['justthedigits']))
@@ -1239,7 +1324,9 @@ class PostProcessor(object):
                                     else:
                                         logger.fdebug('not a match')
 
-                                    if all([second_check is False, cs['WatchValues']['Type'] != 'TPB', cs['WatchValues']['Type'] != 'GN', cs['WatchValues']['Type'] != 'HC', cs['WatchValues']['Type'] != 'One-Shot']):
+                                    # a run that was handed the IssueID (API / completed-download handling) already knows which issue this is
+                                    direct_issue_match = self.issueid is not None and str(self.issueid) == str(isc['IssueID'])
+                                    if all([second_check is False, direct_issue_match is False, cs['WatchValues']['Type'] != 'TPB', cs['WatchValues']['Type'] != 'GN', cs['WatchValues']['Type'] != 'HC', cs['WatchValues']['Type'] != 'One-Shot']):
                                         logger.fdebug('%s %s in filename don\'t match up to what\'s in the dB for %s [%s]. This is a wrong match. Continuing...' % (watchmatch['series_name'], watchmatch['justthedigits'], cs['ComicName'], cs['ComicID']))
                                         continue
 
@@ -1515,7 +1602,7 @@ class PostProcessor(object):
                                     if issuechk is None:
                                         try:
                                             logger.fdebug('%s No corresponding issue # found for %s' % (module, v[i]['WatchValues']['ComicID']))
-                                        except:
+                                        except Exception:
                                             continue
                                     else:
                                         for isc in issuechk:
@@ -1529,7 +1616,7 @@ class PostProcessor(object):
                                                     else:
                                                         monthval = isc['ReleaseDate']
                                                         arc_issueyear = isc['ReleaseDate'][:4]
-                                                except:
+                                                except Exception:
                                                     monthval = isc['ReleaseDate']
                                                     arc_issueyear = isc['ReleaseDate'][:4]
 
@@ -1541,7 +1628,7 @@ class PostProcessor(object):
                                                     else:
                                                         monthval = isc['IssueDate']
                                                         arc_issueyear = isc['IssueDate'][:4]
-                                                except:
+                                                except Exception:
                                                     monthval = isc['IssueDate']
                                                     arc_issueyear = isc['IssueDate'][:4]
 
@@ -1954,10 +2041,9 @@ class PostProcessor(object):
 
                             checkdirectory = filechecker.validateAndCreateDirectory(grdst, True, module=module)
                             if not checkdirectory:
-                                logger.warn('%s Error trying to validate/create directory. Aborting this process at this time.' % module)
-                                self.valreturn.append({"self.log": self.log,
-                                                       "mode": 'stop'})
-                                return self.queue.put(self.valreturn)
+                                logger.warn('%s Error trying to validate/create story-arc directory %s - skipping this item.' % (module, grdst))
+                                self.failed_files += 1
+                                continue
 
                             #send to renamer here if valid.
                             if mylar.CONFIG.RENAME_FILES:
@@ -2001,8 +2087,9 @@ class PostProcessor(object):
                                 if not fileoperation:
                                     raise OSError
                             except Exception as e:
-                                logger.error('%s [ONE-OFF MODE] Failed to %s %s: %s' % (module, mylar.CONFIG.ARC_FILEOPS, grab_src, e))
-                                return
+                                logger.error('%s [ONE-OFF MODE] Failed to %s %s: %s - skipping this item.' % (module, mylar.CONFIG.ARC_FILEOPS, grab_src, e))
+                                self.failed_files += 1
+                                continue
 
                             #tidyup old path
                             if any([mylar.CONFIG.FILE_OPTS == 'move', mylar.CONFIG.FILE_OPTS == 'copy']):
@@ -2044,7 +2131,7 @@ class PostProcessor(object):
 
                         try:
                             self.sendnotify(ml['ComicName'], issueyear=ml['IssueYear'], issuenumOG=ml['IssueNumber'], annchk=annchk, module=module, imageFile=imageFile, issueid=issueid)
-                        except:
+                        except Exception:
                             pass
 
             if (all([self.nzb_name != 'Manual Run', self.apicall is False]) or (self.oneoffinlist is True or all([self.issuearcid is not None, self.issueid is None]))) and not self.nzb_name.startswith('0-Day'): # and all([self.issueid is None, self.comicid is None, self.apicall is False]):
@@ -2223,8 +2310,7 @@ class PostProcessor(object):
                 if len(manual_list) == 0 and len(manual_arclist) == 0:
                     if self.nzb_name == 'Manual Run':
                         logger.info('%s No matches for Manual Run ... exiting.' % module)
-                    if mylar.APILOCK is True:
-                        mylar.APILOCK = False
+                    self._release_apilock()
                     self.valreturn.append({"self.log": self.log,
                                            "mode": 'stop'})
                     return self.queue.put(self.valreturn)
@@ -2268,7 +2354,7 @@ class PostProcessor(object):
                                 time.sleep(max(time.time() - ctime, 0))
                             else:
                                 break
-                        except:
+                        except Exception:
                             #file is no longer present in location / can't be accessed.
                             break
 
@@ -2351,8 +2437,7 @@ class PostProcessor(object):
 
                 mylar.GLOBAL_MESSAGES = d_line
 
-                if mylar.APILOCK is True:
-                    mylar.APILOCK = False
+                self._release_apilock()
                 self.valreturn.append({"self.log": self.log,
                                        "mode": 'stop'})
                 return self.queue.put(self.valreturn)
@@ -2661,7 +2746,7 @@ class PostProcessor(object):
 
                     try:
                         self.sendnotify(comicname, issueyear=None, issuenumOG=issuenumber, annchk=annchk, module=module, imageFile=imageFile, issueid=issueid)
-                    except:
+                    except Exception:
                         pass
 
                     self.valreturn.append({"self.log": self.log,
@@ -2672,7 +2757,7 @@ class PostProcessor(object):
                 else:
                     try:
                         len(manual_arclist)
-                    except:
+                    except Exception:
                         manual_arclist = []
 
                     if tinfo['comiclocation'] is None:
@@ -2733,7 +2818,7 @@ class PostProcessor(object):
                             waiting = True
                         else:
                             break
-                    except:
+                    except Exception:
                         #file is no longer present in location / can't be accessed.
                         break
 
@@ -2906,7 +2991,7 @@ class PostProcessor(object):
                     if odir is None:
                         logger.fdebug('%s No root folder set.' % module)
                         odir = self.nzb_folder
-                except:
+                except Exception:
                     logger.error('%s unable to set root folder. Forcing it due to some error above most likely.' % module)
                     if os.path.isfile(self.nzb_folder) and self.nzb_folder.lower().endswith(self.extensions):
                         import ntpath
@@ -3252,12 +3337,8 @@ class PostProcessor(object):
                 logger.fdebug('writing: %s -- %s' % (newVal, ctrlVal))
                 myDB.upsert(updatetable, newVal, ctrlVal)
 
-            try:
-                if ml['IssueArcID']:
-                    pass
-            except Exception as e:
-                pass
-            else:
+            # story-arc handling runs only for items that carry an IssueArcID (manual-list entries for arc issues)
+            if isinstance(ml, dict) and 'IssueArcID' in ml:
                 try:
                     logger.info('Watchlist Story Arc match detected.')
                     logger.info(ml)
@@ -3281,10 +3362,9 @@ class PostProcessor(object):
                             logger.info('grdst:' + grdst)
                             checkdirectory = filechecker.validateAndCreateDirectory(grdst, True, module=module)
                             if not checkdirectory:
-                                logger.warn('%s Error trying to validate/create directory. Aborting this process at this time.' % module)
-                                self.valreturn.append({"self.log": self.log,
-                                                       "mode": 'stop'})
-                                return self.queue.put(self.valreturn)
+                                logger.warn('%s Error trying to validate/create story-arc directory %s - skipping this item.' % (module, grdst))
+                                self.failed_files += 1
+                                continue
 
                             if mylar.CONFIG.READ2FILENAME:
                                 logger.fdebug('%s readingorder#: %s' % (module, arcinfo['ReadingOrder']))
@@ -3311,8 +3391,8 @@ class PostProcessor(object):
                                 if not fileoperation:
                                     raise OSError
                             except Exception as e:
-                                logger.error('%s Failed to %s %s: %s' % (module, mylar.CONFIG.ARC_FILEOPS, grab_src, e))
-                                return
+                                logger.error('%s Failed to %s %s into story-arc folder: %s - skipping this arc.' % (module, mylar.CONFIG.ARC_FILEOPS, grab_src, e))
+                                continue
                         else:
                             grab_dst = dst
 

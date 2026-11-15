@@ -15,7 +15,6 @@
 #  along with Mylar.  If not, see <http://www.gnu.org/licenses/>.
 
 import requests
-import sys
 import os
 import datetime
 import time
@@ -52,6 +51,7 @@ class MegaNZ(object):
         logger.info('dl_location: %s / filename: %s' % (self.dl_location, filename))
 
         mega = Mega()
+        filesize = None
         try:
             m = mega.login()
             # ddl -mega from gc filename isn't known until AFTER file begins downloading
@@ -59,7 +59,7 @@ class MegaNZ(object):
             pui = m.get_public_url_info(link)
             if pui:
                 filesize = pui['size']
-                filename = pui['name']
+                filename = os.path.basename(str(pui['name']).replace('\\', '/'))
 
                 myDB = db.DBConnection()
                 # write the filename to the db for tracking purposes...
@@ -72,39 +72,50 @@ class MegaNZ(object):
 
             if filename is None:
                 # so null filename now, and it'll be assigned in self.testing
-                filename = m.download_url(link, self.dl_location, progress_hook=self.testing)
+                downloaded = m.download_url(link, self.dl_location, progress_hook=self.testing)
             else:
-                filename = m.download_url(link, self.dl_location, filename, self.testing)
+                downloaded = m.download_url(link, self.dl_location, filename, self.testing)
         except Exception as e:
             logger.warn('[MEGA][ERROR] %s' % e)
             if 'EBLOCKED' in str(e):
                 logger.warn('Content has been removed - we should move on to the next one at this point.')
             return {"success": False, "filename": filename, "path": None, "link_type_failure": site}
-        else:
-            og_filepath = os.path.join(self.dl_location, filename) # just default
-            if filename is not None:
-                og_filepath = filename
-                #filepath = filename.parent.absolute()
-                file, ext = os.path.splitext(os.path.basename( filename ) )
-                filename = '%s[__%s__]%s' % (file, issueid, ext)
-                filepath = og_filepath.with_name(filename)
+
+        if downloaded is None:
+            logger.warn('filename returned from download has a None value')
+            return {"success": False, "filename": filename, "path": None, "link_type_failure": site}
+
+        og_filepath = Path(downloaded)
+        if filesize is not None:
+            try:
+                actual = og_filepath.stat().st_size
+            except OSError:
+                actual = -1
+            if actual != int(filesize):
+                logger.warn('[MEGA] Size mismatch for %s: got %s bytes, expected %s.' % (og_filepath.name, actual, filesize))
                 try:
-                    filepath = og_filepath.replace(filepath)
-                except Exception as e:
-                    logger.warn('unable to rename/replace %s with %s' % (og_filepath, filepath))
-                else:
-                    logger.info('ddl_linked - filename: %s' % filename)
-                if ext == '.zip':
-                    ggc = mylar.getcomics.GC()
-                    return ggc.zip_zip(id, str(filepath), filename)
-                else:
-                    return {"success": True, "filename": filename, "path": str(filepath)}
-            else:
-                logger.warn('filename returned from download has a None value')
+                    og_filepath.unlink()
+                except OSError:
+                    pass
                 return {"success": False, "filename": filename, "path": None, "link_type_failure": site}
 
+        file, ext = os.path.splitext(og_filepath.name)
+        filename = '%s[__%s__]%s' % (file, issueid, ext)
+        try:
+            filepath = og_filepath.replace(og_filepath.with_name(filename))
+        except Exception as e:
+            logger.warn('unable to rename/replace %s with %s: %s' % (og_filepath, filename, e))
+            filepath = og_filepath
+            filename = og_filepath.name
+        else:
+            logger.info('ddl_linked - filename: %s' % filename)
+        if ext.lower() == '.zip':
+            ggc = mylar.getcomics.GC()
+            return ggc.zip_zip(id, str(filepath), filename)
+        return {"success": True, "filename": filename, "path": str(filepath)}
+
     def testing(self, data):
-        mth = ( data['current'] / data['total'] ) * 100
+        mth = (data['current'] / data['total']) * 100 if data.get('total') else 100.0
 
         if data['tmp_filename'] is not None and self.wrote_tmp is False:
             myDB = db.DBConnection()
@@ -124,8 +135,4 @@ class MegaNZ(object):
         if mth >= 100.0:
             logger.info('status: %s' % (data['status']))
             logger.info('successfully downloaded %s [%s bytes]' % (data['name'], data['total']))
-
-if __name__ == '__main__':
-    test = MegaNZ(sys.argv[1])
-    test.ddl_search()
 

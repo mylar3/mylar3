@@ -22,7 +22,7 @@ import cherrypy
 import portend as portend
 
 import mylar
-from mylar import logger
+from mylar import logger, csrf  # noqa: F401 - importing csrf registers the csrf_guard tool
 from mylar.webserve import WebInterface
 from mylar.helpers import create_https_certificates
 from mylar.api import REST
@@ -76,7 +76,8 @@ def initialize(options):
     conf = {
         '/': {
             'tools.staticdir.root': os.path.join(mylar.PROG_DIR, 'data'),
-            'tools.proxy.on': True  # pay attention to X-Forwarded-Proto header
+            'tools.proxy.on': True,  # pay attention to X-Forwarded-Proto header
+            'tools.csrf_guard.on': options.get('csrf_protection', True),
         },
         '/interfaces': {
             'tools.staticdir.on': True,
@@ -144,6 +145,11 @@ def initialize(options):
                     })
             conf['/api'] = {'tools.auth_basic.on': False}
 
+    if options['http_password'] is None or options['authentication'] == 0:
+        if options['http_host'] not in ('localhost', '127.0.0.1', '::1'):
+            logger.warn('[SECURITY] Mylar is listening on %s with no login required. Anyone who can reach this port can '
+                        'control Mylar - set a username & password under Settings > Web Interface.' % options['http_host'])
+
     rest_api = {
         '/': {
                 # the api uses restful method dispatching
@@ -166,9 +172,16 @@ def initialize(options):
                          'tools.auth_basic.checkpassword': cherrypy.lib.auth_basic.checkpassword_dict(user_list)}
     else:
         conf['/opds'] = {'tools.auth_basic.on': False, 'tools.auth.on': False}
+        if options.get('opds_enable') and options['http_host'] not in ('localhost', '127.0.0.1', '::1'):
+            logger.warn('[SECURITY] OPDS is enabled without authentication - anyone who can reach this port can browse and'
+                        ' download your library. Enable OPDS authentication under Settings > Web Interface.')
 
     # Prevent time-outs
     #cherrypy.engine.timeout_monitor.unsubscribe()
+
+    # api / opds / static content are either read-only or authenticated by key, so they are exempt
+    for i in ('/api', '/opds', '/interfaces', '/images', '/css', '/js', '/favicon.ico', '/cache'):
+        conf.setdefault(i, {})['tools.csrf_guard.on'] = False
 
     cherrypy.tree.mount(WebInterface(), str(options['http_root']), config = conf)
 

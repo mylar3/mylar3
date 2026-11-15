@@ -18,7 +18,7 @@
 import mylar
 from mylar import db, mb, importer, search, PostProcessor, versioncheck, logger, readinglist, helpers
 from mylar.getimage import open_archive, comic_pages, scale_image, page_count
-import simplejson as simplejson
+import json as simplejson
 import cherrypy
 from xml.sax.saxutils import escape
 import os
@@ -31,12 +31,55 @@ from cherrypy.lib.static import serve_file, serve_download, serve_fileobj
 import datetime
 from mylar.webserve import serve_template
 import re
+import traceback
 from PIL import Image
 from io import BytesIO
 
 
 cmd_list = ['root', 'Publishers', 'AllTitles', 'StoryArcs', 'ReadList', 'OneOffs', 'Comic', 'Publisher', 'Issue', 'Stream', 'StoryArc', 'Recent', 'deliverFile']
 
+
+
+def _index(kwargs):
+    """Paging offset from the request - anything invalid means the first page."""
+    try:
+        return max(0, int(kwargs.get('index', 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _open_archive(path):
+    """open_archive() that returns None instead of raising (or returning None, which callers can't unpack)."""
+    try:
+        result = open_archive(path)
+    except Exception as e:
+        logger.warn('[OPDS] Unable to open %s: %s' % (path, e))
+        return None
+    return result[0] if result else None
+
+
+def _page_count(path):
+    cb = _open_archive(path)
+    if cb is None:
+        return 0
+    try:
+        return page_count(cb)
+    except Exception as e:
+        logger.warn('[OPDS] Unable to count pages in %s: %s' % (path, e))
+        return 0
+    finally:
+        cb.close()
+
+
+def _grabbag_file(requested):
+    """The real path of `requested` if it is a file inside the grab-bag folder, otherwise None."""
+    if not mylar.CONFIG.GRABBAG_DIR or not requested:
+        return None
+    root = os.path.realpath(mylar.CONFIG.GRABBAG_DIR)
+    path = os.path.realpath(requested)
+    if os.path.commonpath([root, path]) != root or path == root or not os.path.isfile(path):
+        return None
+    return path
 
 class OPDS(object):
 
@@ -83,7 +126,15 @@ class OPDS(object):
         if self.data == 'OK':
             logger.fdebug('Recieved OPDS command: ' + self.cmd)
             methodToCall = getattr(self, "_" + self.cmd)
-            result = methodToCall(**self.kwargs)
+            try:
+                result = methodToCall(**self.kwargs)
+            except Exception as e:
+                # a bad parameter, unreadable file or incomplete db row should give the reader an error, not a 500
+                logger.error('[OPDS] %s failed: %s' % (self.cmd, e))
+                logger.error(traceback.format_exc())
+                self.img = None
+                self.file = None
+                return self._error_with_message('Unable to complete the request')
             if self.img:
                 if type(self.img) == tuple:
                     iformat, idata = self.img
@@ -95,7 +146,7 @@ class OPDS(object):
                     try:
                         logger.fdebug('OPDS is attempting to markasRead filename %s aka issue_id %s' % (self.filename, self.issue_id))
                         readinglist.Readinglist().markasRead(IssueID=self.issue_id)
-                    except:
+                    except Exception:
                         logger.fdebug('No reading list found to update.')
                 return serve_download(path=self.file, name=self.filename)
             if isinstance(self.data, str):
@@ -107,13 +158,14 @@ class OPDS(object):
             return self.data
 
     def _error_with_message(self, message):
-        error = '<feed><error>%s</error></feed>' % message
+        # messages can echo request values (eg. an unknown cmd) - escape them so they can't inject markup
+        error = '<feed><error>%s</error></feed>' % escape(str(message))
         cherrypy.response.headers['Content-Type'] = "text/xml"
         return error
 
-    def _dic_from_query(self, query):
+    def _dic_from_query(self, query, args=None):
         myDB = db.DBConnection()
-        rows = myDB.select(query)
+        rows = myDB.select(query, args)
 
         rows_as_dic = []
 
@@ -206,8 +258,7 @@ class OPDS(object):
                     'rel': 'subsection',
                 }
             )
-        gbd = mylar.CONFIG.GRABBAG_DIR + '/*'
-        oneofflist = glob.glob(gbd)
+        oneofflist = glob.glob(os.path.join(mylar.CONFIG.GRABBAG_DIR, '*')) if mylar.CONFIG.GRABBAG_DIR else []
         if len(oneofflist) > 0:
             entries.append(
                 {
@@ -228,7 +279,7 @@ class OPDS(object):
     def _Publishers(self, **kwargs):
         index = 0
         if 'index' in kwargs:
-            index = int(kwargs['index'])
+            index = _index(kwargs)
         myDB = db.DBConnection()
         feed = {}
         feed['title'] = 'Mylar OPDS - Publishers'
@@ -241,12 +292,14 @@ class OPDS(object):
         publishers = myDB.select("SELECT ComicPublisher from comics GROUP BY ComicPublisher")
         comics = mylar.helpers.havetotals()
         for publisher in publishers:
+            if not publisher['ComicPublisher']:
+                continue
             lastupdated = '0000-00-00'
             totaltitles = 0
             for comic in comics:
-                if comic['ComicPublisher'] == publisher['ComicPublisher'] and comic['haveissues'] > 0:
+                if comic['ComicPublisher'] == publisher['ComicPublisher'] and (comic['haveissues'] or 0) > 0:
                     totaltitles += 1
-                    if comic['DateAdded'] > lastupdated:
+                    if comic['DateAdded'] and comic['DateAdded'] > lastupdated:
                         lastupdated = comic['DateAdded']
             if totaltitles > 0:
                 entries.append(
@@ -262,10 +315,10 @@ class OPDS(object):
                 )
         if len(entries) > (index + self.PAGE_SIZE):
             links.append(
-                getLink(href='%s?cmd=AllTitles&amp;index=%s' % (self.opdsroot, index+self.PAGE_SIZE), type='application/atom+xml; profile=opds-catalog; kind=navigation', rel='next'))
+                getLink(href='%s?cmd=Publishers&amp;index=%s' % (self.opdsroot, index+self.PAGE_SIZE), type='application/atom+xml; profile=opds-catalog; kind=navigation', rel='next'))
         if index >= self.PAGE_SIZE:
             links.append(
-                getLink(href='%s?cmd=AllTitles&amp;index=%s' % (self.opdsroot, index-self.PAGE_SIZE), type='application/atom+xml; profile=opds-catalog; kind=navigation', rel='previous'))
+                getLink(href='%s?cmd=Publishers&amp;index=%s' % (self.opdsroot, index-self.PAGE_SIZE), type='application/atom+xml; profile=opds-catalog; kind=navigation', rel='previous'))
 
         feed['links'] = links
         feed['entries'] = entries[index:(index+self.PAGE_SIZE)]
@@ -275,7 +328,7 @@ class OPDS(object):
     def _AllTitles(self, **kwargs):
         index = 0
         if 'index' in kwargs:
-            index = int(kwargs['index'])
+            index = _index(kwargs)
         myDB = db.DBConnection()
         feed = {}
         feed['title'] = 'Mylar OPDS - All Titles'
@@ -315,7 +368,7 @@ class OPDS(object):
     def _Publisher(self, **kwargs):
         index = 0
         if 'index' in kwargs:
-            index = int(kwargs['index'])
+            index = _index(kwargs)
         myDB = db.DBConnection()
         if 'pubid' not in kwargs:
             self.data =self._error_with_message('No Publisher Provided')
@@ -359,7 +412,7 @@ class OPDS(object):
     def _Comic(self, **kwargs):
         index = 0
         if 'index' in kwargs:
-            index = int(kwargs['index'])
+            index = _index(kwargs)
         myDB = db.DBConnection()
         if 'comicid' not in kwargs:
             self.data =self._error_with_message('No ComicID Provided')
@@ -370,9 +423,9 @@ class OPDS(object):
         if not comic:
             self.data = self._error_with_message('Comic Not Found')
             return
-        issues = self._dic_from_query(f"SELECT * from issues WHERE ComicID='{kwargs['comicid']}' order by Int_IssueNumber DESC")
+        issues = self._dic_from_query("SELECT * from issues WHERE ComicID=? order by Int_IssueNumber DESC", [kwargs['comicid']])
         if mylar.CONFIG.ANNUALS_ON:
-            annuals = self._dic_from_query(f"SELECT * FROM annuals WHERE ComicID='{kwargs['comicid']}'")
+            annuals = self._dic_from_query("SELECT * FROM annuals WHERE ComicID=?", [kwargs['comicid']])
         else:
             annuals = []
         for annual in annuals:
@@ -405,15 +458,10 @@ class OPDS(object):
                        metainfo = issuedetails.get('metadata', None)
                 if not metainfo:
                     metainfo = [{'writer': None,'summary': ''}]
-                cb, _ = open_archive(fileloc)
-                if cb is None:
-                    self.data = self._error_with_message('Can\'t open archive')
-                    pse_count = 0 # Or just skip the issue?
-                else:
-                    pse_count = page_count(cb)
+                pse_count = _page_count(fileloc)
                 entries.append(
                     {
-                        'title': escape(title),
+                        'title': title,
                         'id': escape('comic:%s (%s) [%s] - %s' % (issue['ComicName'], comic['ComicYear'], comic['ComicID'], issue['Issue_Number'])),
                         'updated': updated,
                         'content': escape('%s' % (metainfo[0]['summary'])),
@@ -451,7 +499,7 @@ class OPDS(object):
     def _Recent(self, **kwargs):
         index = 0
         if 'index' in kwargs:
-            index = int(kwargs['index'])
+            index = _index(kwargs)
         myDB = db.DBConnection()
         links = []
         entries=[]
@@ -464,6 +512,9 @@ class OPDS(object):
                 if not issuebook:
                     issuebook = myDB.fetch('SELECT * from annuals WHERE IssueID = ?', (issue['IssueID'],)).fetchone()
                 comic = myDB.fetch('SELECT * from comics WHERE ComicID = ?', (issue['ComicID'],)).fetchone()
+                if comic is None:
+                    # series removed from the watchlist since this was downloaded
+                    continue
                 updated = issue['DateAdded']
                 image = None
                 thumbnail = None
@@ -493,12 +544,7 @@ class OPDS(object):
                     if not metainfo:
                         metainfo = {}
                         metainfo[0] = {'writer': None,'summary': ''}
-                    cb, _ = open_archive(fileloc)
-                    if cb is None:
-                        self.data = self._error_with_message('Can\'t open archive')
-                        pse_count = 0 # Or just skip the issue?
-                    else:
-                        pse_count = page_count(cb)
+                    pse_count = _page_count(fileloc)
                     entries.append(
                         {
                             'title': title,
@@ -541,8 +587,15 @@ class OPDS(object):
             self.data = self._error_with_message('No filename provided')
         else:
             #logger.fdebug("file name: %s" % str(kwargs['file'])
-            self.filename = os.path.split(str(kwargs['file']))[1]
-            self.file = str(kwargs['file'])
+            path = _grabbag_file(str(kwargs['file']))
+            if path is None:
+                # only one-off files listed by the OneOffs feed may be fetched this way - anything else would let
+                # a request read any file Mylar can (config.ini, the database, ...)
+                logger.warn('[OPDS] Refused request for a file outside the grab-bag folder: %s' % kwargs['file'])
+                self.data = self._error_with_message('File not available')
+                return
+            self.filename = os.path.basename(path)
+            self.file = path
         return 
 
 
@@ -563,38 +616,43 @@ class OPDS(object):
             self.filename = None
             return            
 
-        cb, _ = open_archive(self.file)
+        if not self.file:
+            # _Issue has already set the error (issue / series not found)
+            return
+        cb = _open_archive(self.file)
         if cb is None:
             self.data = self._error_with_message('Can\'t open archive')
             self.file = None
             self.filename = None
             return
 
-        page_names = comic_pages(cb)
-        if page < 0 or page >= len(page_names):
-            self.data = self._error_with_message('Page out of range')
-            self.file = None
-            self.filename = None
-            return
+        try:
+            page_names = comic_pages(cb)
+            if page < 0 or page >= len(page_names):
+                self.data = self._error_with_message('Page out of range')
+                self.file = None
+                self.filename = None
+                return
 
-        page_name = page_names[page]
-        with cb.open(page_name) as ifile:
-            if 'width' in kwargs:
-                # Support for this is actually optional. I'm not sure if many clients use it at all?
-                width = int(kwargs['width'])
-
-                img = Image.open(ifile)
-                max_width = int(kwargs['width'])
-                width, height = img.size
-                if max_width < width or True:
-                    iformat = 'jpeg'
-                    self.img = (iformat, scale_image(img, iformat, max_width))
+            page_name = page_names[page]
+            with cb.open(page_name) as ifile:
+                if 'width' in kwargs:
+                    # Support for this is actually optional. I'm not sure if many clients use it at all?
+                    try:
+                        max_width = int(kwargs['width'])
+                    except ValueError:
+                        max_width = 0
+                    if max_width > 0:
+                        img = Image.open(ifile)
+                        iformat = 'jpeg'
+                        self.img = (iformat, scale_image(img, iformat, max_width))
+                    else:
+                        self.img = (os.path.splitext(page_name)[1][1:], ifile.read())
                 else:
-                    ifile.seek(0)
-                    self.img = (img.format.lower(), ifile.read())
-
-            else:
-                self.img = (os.path.splitext(page_name)[1][1:], ifile.read())
+                    self.img = (os.path.splitext(page_name)[1][1:], ifile.read())
+        finally:
+            # every page request opens the archive - not closing it leaks a file handle per page
+            cb.close()
 
 
     def _Issue(self, **kwargs):
@@ -628,7 +686,7 @@ class OPDS(object):
     def _StoryArcs(self, **kwargs):
         index = 0
         if 'index' in kwargs:
-            index = int(kwargs['index'])
+            index = _index(kwargs)
         myDB = db.DBConnection()
         links = []
         entries=[]
@@ -682,13 +740,12 @@ class OPDS(object):
     def _OneOffs(self, **kwargs):
         index = 0
         if 'index' in kwargs:
-            index = int(kwargs['index'])
+            index = _index(kwargs)
         links = []
         entries = []
         flist = []
         book = ''
-        gbd = str(mylar.CONFIG.GRABBAG_DIR + '/*')
-        flist = glob.glob(gbd)
+        flist = glob.glob(os.path.join(mylar.CONFIG.GRABBAG_DIR, '*')) if mylar.CONFIG.GRABBAG_DIR else []
         readlist = []
         for book in flist:
             issue = {}
@@ -737,7 +794,7 @@ class OPDS(object):
                     getLink(href='%s?cmd=OneOffs&amp;index=%s' % (self.opdsroot, index+self.PAGE_SIZE), type='application/atom+xml; profile=opds-catalog; kind=navigation', rel='next'))
             if index >= self.PAGE_SIZE:
                 links.append(
-                    getLink(href='%s?cmd=Read&amp;index=%s' % (self.opdsroot, index-self.PAGE_SIZE), type='application/atom+xml; profile=opds-catalog; kind=navigation', rel='previous'))
+                    getLink(href='%s?cmd=OneOffs&amp;index=%s' % (self.opdsroot, index-self.PAGE_SIZE), type='application/atom+xml; profile=opds-catalog; kind=navigation', rel='previous'))
 
             feed['links'] = links
             feed['entries'] = entries
@@ -747,7 +804,7 @@ class OPDS(object):
     def _ReadList(self, **kwargs):
         index = 0
         if 'index' in kwargs:
-            index = int(kwargs['index'])
+            index = _index(kwargs)
         myDB = db.DBConnection()
         links = []
         entries = []
@@ -800,12 +857,7 @@ class OPDS(object):
                     if not os.path.isfile(fileloc):
                         logger.debug("Missing File: %s" % (fileloc))
                         continue
-                    cb, _ = open_archive(fileloc)
-                    if cb is None:
-                        self.data = self._error_with_message('Can\'t open archive')
-                        pse_count = 0 # Or just skip the issue?
-                    else:
-                        pse_count = page_count(cb)
+                    pse_count = _page_count(fileloc)
                     entries.append(
                         {
                             'title': escape(issue['Title']),
@@ -834,7 +886,7 @@ class OPDS(object):
                     getLink(href='%s?cmd=ReadList&amp;index=%s' % (self.opdsroot, index+self.PAGE_SIZE), type='application/atom+xml; profile=opds-catalog; kind=navigation', rel='next'))
             if index >= self.PAGE_SIZE:
                 links.append(
-                    getLink(href='%s?cmd=Read&amp;index=%s' % (self.opdsroot, index-self.PAGE_SIZE), type='application/atom+xml; profile=opds-catalog; kind=navigation', rel='previous'))
+                    getLink(href='%s?cmd=ReadList&amp;index=%s' % (self.opdsroot, index-self.PAGE_SIZE), type='application/atom+xml; profile=opds-catalog; kind=navigation', rel='previous'))
 
             feed['links'] = links
             feed['entries'] = entries
@@ -845,14 +897,14 @@ class OPDS(object):
     def _StoryArc(self, **kwargs):
         index = 0
         if 'index' in kwargs:
-            index = int(kwargs['index'])
+            index = _index(kwargs)
         myDB = db.DBConnection()
         if 'arcid' not in kwargs:
             self.data =self._error_with_message('No ArcID Provided')
             return
         links = []
         entries=[]
-        arclist = self._dic_from_query("SELECT * from storyarcs WHERE StoryArcID='" + kwargs['arcid'] + "' ORDER BY ReadingOrder")
+        arclist = self._dic_from_query("SELECT * from storyarcs WHERE StoryArcID=? ORDER BY ReadingOrder", [kwargs['arcid']])
         newarclist = []
         arcname = ''
         for book in arclist:
@@ -919,12 +971,7 @@ class OPDS(object):
                     if not metainfo:
                         metainfo = [{'writer': None,'summary': ''}]
                     fileloc = issue['fileloc']
-                    cb, _ = open_archive(fileloc)
-                    if cb is None:
-                        self.data = self._error_with_message('Can\'t open archive')
-                        pse_count = 0 # Or just skip the issue?
-                    else:
-                        pse_count = page_count(cb)
+                    pse_count = _page_count(fileloc)
                     entries.append(
                         {
                             'title': escape('%s - %s' % (issue['ReadingOrder'], issue['Title'])),

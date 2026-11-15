@@ -237,7 +237,7 @@ class FileHandlers(object):
                             if self.comic['ComicVersion'] in dp:
                                 break
                         dir_fix.append(dp)
-                    except:
+                    except Exception:
                         pass
 
                 if len(dir_fix) > 0:
@@ -332,7 +332,7 @@ class FileHandlers(object):
 
     def series_folder_collision_detection(self, comlocation, comicid, booktype, comicyear, volume):
         myDB = db.DBConnection()
-        chk = myDB.select(f"SELECT * FROM comics WHERE ComicLocation LIKE '%{comlocation}%' AND ComicID !=?", [comicid])
+        chk = myDB.select("SELECT * FROM comics WHERE ComicLocation LIKE ? AND ComicID !=?", ['%' + comlocation + '%', comicid])
 
         tryit = None
         if chk:

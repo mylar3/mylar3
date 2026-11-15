@@ -6,7 +6,7 @@ from .nzb import cdh_monitor, nzb_monitor
 from .postprocess import postprocess_main
 from .search import search_queue
 from .torrent import worker_main
-from .utils import QueueInfo, queue_info
+from .utils import OnDemandWorker, QueueInfo, queue_info
 
 __all__ = [
     "ddl_downloader",
@@ -19,4 +19,5 @@ __all__ = [
     "cdh_monitor",
     "QueueInfo",
     "queue_info",
+    "OnDemandWorker",
 ]

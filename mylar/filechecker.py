@@ -160,7 +160,7 @@ class FileChecker(object):
                     try:
                         if runresults['parse_status']:
                             run_status = runresults['parse_status']
-                    except:
+                    except Exception:
                         if runresults['process_status']:
                             run_status = runresults['process_status']
 
@@ -227,61 +227,8 @@ class FileChecker(object):
 
         return watchmatch
 
-    def parseit(self, path, filename, subpath=None):
-
-        path_list = None
-        if subpath is None:
-            subpath = path
-            tmppath = None
-            path_list = None
-        else:
-            logger.fdebug('[CORRECTION] Sub-directory found. Altering path configuration.')
-            #basepath the sub if it exists to get the parent folder.
-            logger.fdebug('[SUB-PATH] Checking Folder Name for more information.')
-            #sub = re.sub(origpath, '', path).strip()})
-            logger.fdebug('[SUB-PATH] Original Path : %s' % path)
-            logger.fdebug('[SUB-PATH] Sub-directory : %s' % subpath)
-            #subpath = helpers.conversion(subpath)
-            if 'windows' in mylar.OS_DETECT.lower():
-                if path in subpath:
-                    ab = len(path)
-                    tmppath = subpath[ab:]
-            else:
-                tmppath = subpath.replace(path, '').strip()
-
-            path_list = os.path.normpath(tmppath)
-            if '/' == path_list[0] or '\\' == path_list[0]:
-                #need to remove any leading slashes so the os join can properly join the components
-                path_list = path_list[1:]
-            logger.fdebug('[SUB-PATH] subpath set to : %s' % path_list)
-
-
-        #parse out the extension for type
-        comic_ext = ('.cbr','.cbz','.cb7','.pdf')
-        comic_ext = tuple(x for x in comic_ext if x not in mylar.CONFIG.IGNORE_SEARCH_WORDS)
-        if os.path.splitext(filename)[1].endswith(comic_ext):
-            filetype = os.path.splitext(filename)[1]
-        else:
-            filetype = 'unknown'
-
-        #find the issue number first.
-        #split the file and then get all the relevant numbers that could possibly be an issue number.
-        #remove the extension.
-        modfilename = re.sub(filetype, '', filename).strip()
-        reading_order = None
-
-        #if it's a story-arc, make sure to remove any leading reading order #'s
-        if self.sarc and mylar.CONFIG.READ2FILENAME:
-            removest = modfilename.find('-') # the - gets removed above so we test for the first blank space...
-            if mylar.CONFIG.FOLDER_SCAN_LOG_VERBOSE:
-                logger.fdebug('[SARC] Checking filename for Reading Order sequence - Reading Sequence Order found #: %s' % modfilename[:removest])
-            if modfilename[:removest].isdigit() and removest <= 3:
-                reading_order = {'reading_sequence': str(modfilename[:removest]),
-                                 'filename':         filename[removest+1:]}
-                modfilename = modfilename[removest+1:]
-                if mylar.CONFIG.FOLDER_SCAN_LOG_VERBOSE:
-                    logger.fdebug('[SARC] Removed Reading Order sequence from subname. Now set to : %s' % modfilename)
-
+    @staticmethod
+    def _space_brackets(modfilename):
         #make sure all the brackets are properly spaced apart
         if modfilename.find(r'\s') == -1:
             #if no spaces exist, assume decimals being used as spacers (ie. nzb name)
@@ -304,7 +251,9 @@ class FileChecker(object):
             #logger.warn('[ERROR] %s' % e)
             pass
         #---end 2019-12-24
+        return modfilename
 
+    def _extract_scangroup(self, modfilename):
         #grab the scanner tags here.
         scangroup = None
         rippers = [x for x in self.rippers if x.lower() in modfilename.lower()]
@@ -342,7 +291,10 @@ class FileChecker(object):
                         cnt +=1
 
                 modfilename = modfilename.replace('()','').strip()
+        return modfilename, scangroup
 
+    @staticmethod
+    def _extract_issueid(modfilename):
         issueid = None
         x = modfilename.find('[__')
         if x != -1:
@@ -352,11 +304,16 @@ class FileChecker(object):
                 logger.fdebug('issueid: %s' % issueid)
                 modfilename = '%s %s'.strip() % (modfilename[:x], modfilename[y+3:])
                 logger.fdebug('issueid %s removed successfully: %s' % (issueid, modfilename))
+        return modfilename, issueid
 
+    def _tokenize(self, modfilename, scangroup):
+        """Split the cleaned filename into the word/number tokens the parser walks through.
+
+        Returns the (unicode-substituted) filename, the non-ascii word fragments that were
+        swapped for XCV placeholders, and the token list."""
         #here we take a snapshot of the current modfilename, the intent is that we will remove characters that match
         #as we discover them - namely volume, issue #, years, etc
         #the remaining strings should be the series title and/or issue title if present (has to be detected properly)
-        modseries = modfilename
 
         #try and remove /remember unicode character strings here (multiline ones get seperated/removed in below regex)
         pat = re.compile('[\x00-\x7f]{3,}', re.UNICODE)
@@ -460,15 +417,81 @@ class FileChecker(object):
             logger.fdebug('Improperly formatted filename - there is no seperation using appropriate characters between wording.')
             ret_sf1 = re.sub(r'\-',' ', ret_sf1).strip()
             split_file = re.findall(r'(?imu)\([\w\s-]+\)|[-+]?\d*\.\d+|\d+|[\w-]+|#?\d\.\d+|#(?<![\w\d])XCV(?![\w\d])+|\)', ret_sf1, re.UNICODE)
+        return modfilename, wrds, split_file
+
+    def parseit(self, path, filename, subpath=None):
+
+        path_list = None
+        if subpath is None:
+            subpath = path
+            tmppath = None
+            path_list = None
+        else:
+            logger.fdebug('[CORRECTION] Sub-directory found. Altering path configuration.')
+            #basepath the sub if it exists to get the parent folder.
+            logger.fdebug('[SUB-PATH] Checking Folder Name for more information.')
+            #sub = re.sub(origpath, '', path).strip()})
+            logger.fdebug('[SUB-PATH] Original Path : %s' % path)
+            logger.fdebug('[SUB-PATH] Sub-directory : %s' % subpath)
+            #subpath = helpers.conversion(subpath)
+            if 'windows' in mylar.OS_DETECT.lower():
+                if path in subpath:
+                    ab = len(path)
+                    tmppath = subpath[ab:]
+            else:
+                tmppath = subpath.replace(path, '').strip()
+
+            path_list = os.path.normpath(tmppath)
+            if '/' == path_list[0] or '\\' == path_list[0]:
+                #need to remove any leading slashes so the os join can properly join the components
+                path_list = path_list[1:]
+            logger.fdebug('[SUB-PATH] subpath set to : %s' % path_list)
+
+
+        #parse out the extension for type
+        comic_ext = ('.cbr','.cbz','.cb7','.pdf')
+        comic_ext = tuple(x for x in comic_ext if x not in mylar.CONFIG.IGNORE_SEARCH_WORDS)
+        if os.path.splitext(filename)[1].endswith(comic_ext):
+            filetype = os.path.splitext(filename)[1]
+        else:
+            filetype = 'unknown'
+
+        #find the issue number first.
+        #split the file and then get all the relevant numbers that could possibly be an issue number.
+        #remove the extension.
+        modfilename = re.sub(filetype, '', filename).strip()
+        reading_order = None
+
+        #if it's a story-arc, make sure to remove any leading reading order #'s
+        if self.sarc and mylar.CONFIG.READ2FILENAME:
+            removest = modfilename.find('-') # the - gets removed above so we test for the first blank space...
+            if mylar.CONFIG.FOLDER_SCAN_LOG_VERBOSE:
+                logger.fdebug('[SARC] Checking filename for Reading Order sequence - Reading Sequence Order found #: %s' % modfilename[:removest])
+            if modfilename[:removest].isdigit() and removest <= 3:
+                reading_order = {'reading_sequence': str(modfilename[:removest]),
+                                 'filename':         filename[removest+1:]}
+                modfilename = modfilename[removest+1:]
+                if mylar.CONFIG.FOLDER_SCAN_LOG_VERBOSE:
+                    logger.fdebug('[SARC] Removed Reading Order sequence from subname. Now set to : %s' % modfilename)
+
+        modfilename = self._space_brackets(modfilename)
+
+        modfilename, scangroup = self._extract_scangroup(modfilename)
+
+        modfilename, issueid = self._extract_issueid(modfilename)
+
+        modfilename, wrds, split_file = self._tokenize(modfilename, scangroup)
 
 
         possible_issuenumbers = []
         volumeprior = False
+        volumeprior_label = None
         volume = None
         volume_found = {}
         datecheck = []
         lastissue_label = None
         lastissue_position = 0
+        lastissue_mod_position = 0
         lastmod_position = 0
         booktype = 'issue'
 
@@ -514,7 +537,7 @@ class FileChecker(object):
                         if all([split_file[tmp_test].lower() == 'cut', split_file.index("Directorg11s")+1 <= len(split_file), split_file.index("Cut") == split_file.index("Directorg11s")+1]):
                             logger.fdebug('director\'s match!')
                             test_exception = "Director's Cut"
-                    except Exception as e:
+                    except (ValueError, IndexError):
                         pass
             else:
                 #test_exception = ''.join([i for i in sf if not i.isdigit()])
@@ -714,7 +737,7 @@ class FileChecker(object):
                             split_file.insert(volume_found['position']+1, '')
                             #volume_found['position'] = split_file.index(sf, current_pos)
                             #logger.fdebug('NEWSPLITFILE: %s' % split_file)
-                        except:
+                        except Exception:
                             volumeprior = False
                             volumeprior_label = None
                             sep_volume = False
@@ -849,7 +872,7 @@ class FileChecker(object):
                                                                       'position':     volume_found['position'],
                                                                       'mod_position': self.char_file_position(modfilename, volume_found['volume'], lastmod_position),
                                                                       'validcountchk': validcountchk})
-                                except:
+                                except Exception:
                                     possible_issuenumbers.append({'number':       '1',
                                                                   'position':      split_file.index(sf, lastissue_position), #modfilename.find(sf)})
                                                                   'mod_position':  self.char_file_position(modfilename, sf, lastmod_position),
@@ -1132,7 +1155,7 @@ class FileChecker(object):
                    highest_series_pos = possible_years[0]['yearposition']
                 elif possible_years[0]['year_position'] == 0:
                    yearposition = 1
-            except:
+            except Exception:
                 pass
 
         match_type = None  #folder/file based on how it was matched.
@@ -1149,12 +1172,12 @@ class FileChecker(object):
                         tmpval = highest_series_pos + (issue_number_position - volume_found['position'])
                     else:
                         tmpval = yearposition - issue_number_position
-                except:
+                except Exception:
                     tmpval = yearposition - issue_number_position
             else:
                 tmpval = 1
-        except:
-            pass
+        except Exception as e:
+            logger.fdebug('[PARSE] Unable to determine words between issue number and year (issue pos: %s, year pos: %s): %s' % (issue_number_position, yearposition, e))
         else:
             if tmpval >= 2:
                 #logger.fdebug('There are %s extra words between the issue # and the year position. Deciphering if issue title or part of series title.' % tmpval)
@@ -1186,7 +1209,7 @@ class FileChecker(object):
                     while True:
                         try:
                             fdash = split_file.index("-", c_pos)
-                        except:
+                        except Exception:
                             #logger.info('dash not located/finished searching for dashes.')
                             break
                         else:
@@ -1201,7 +1224,7 @@ class FileChecker(object):
                                 alt_issue = ' '.join(split_file[fdash+1:volume_found['position']])
                             else:
                                 alt_issue = ' '.join(split_file[fdash+1:issue_number_position])
-                        except:
+                        except Exception:
                                 alt_issue = ' '.join(split_file[fdash+1:issue_number_position])
 
                         if alt_issue.endswith('-'): alt_issue = alt_issue[:-1].strip()
@@ -1434,11 +1457,8 @@ class FileChecker(object):
             nspace_altseriesname_decoded = re.sub(' ', '', mod_altseriesname_decoded)
         nspace_seriesname_decoded = re.sub(' ', '', mod_seriesname_decoded)
         nspace_watchname_decoded = re.sub(' ', '', mod_watchname_decoded)
-        try:
-            if self.AS_ALT[0] != '127372873872871091383 abdkhjhskjhkjdhakajhf':
-                logger.fdebug('Possible Alternate Names to match against (if necessary): %s' % self.AS_Alt)
-        except:
-            pass
+        if self.AS_Alt and self.AS_Alt[0] != '127372873872871091383 abdkhjhskjhkjdhakajhf':
+            logger.fdebug('Possible Alternate Names to match against (if necessary): %s' % self.AS_Alt)
         justthedigits = series_info['issue_number']
 
         #logger.fdebug('nspace_watchcomic: %s' % nspace_watchcomic)

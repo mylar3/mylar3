@@ -140,7 +140,12 @@ class metadata_Series(object):
                         comicVol = int(re.sub('[^0-9]', '', comicVol).strip())
 
                 if any([comic['ComicYear'] is None, comic['ComicYear'] == '0000', comic['ComicYear'][-1:] == '-']):
-                    SeriesYear = int(issued['firstdate'][:4])
+                    # fall back to the earliest known issue date for the series
+                    firstissue = myDB.selectone("SELECT MIN(IssueDate) AS firstdate FROM issues WHERE ComicID=? AND IssueDate IS NOT NULL AND IssueDate != '0000-00-00'", [cid]).fetchone()
+                    if firstissue is None or firstissue['firstdate'] is None:
+                        logger.warn('Unable to determine a series year for %s. Aborting updating of series.json' % comic['ComicName'])
+                        continue
+                    SeriesYear = int(firstissue['firstdate'][:4])
                 else:
                     SeriesYear = int(comic['ComicYear'])
 

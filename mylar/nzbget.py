@@ -27,6 +27,24 @@ import time
 import mylar
 from mylar import logger, cdh_mapping
 
+
+# seconds - xmlrpc has no timeout by default, so an unresponsive NZBGet would hang the search
+NZBGET_TIMEOUT = 60
+
+
+class _TimeoutTransport(xmlrpc.client.Transport):
+    def make_connection(self, host):
+        conn = super().make_connection(host)
+        conn.timeout = NZBGET_TIMEOUT
+        return conn
+
+
+class _TimeoutSafeTransport(xmlrpc.client.SafeTransport):
+    def make_connection(self, host):
+        conn = super().make_connection(host)
+        conn.timeout = NZBGET_TIMEOUT
+        return conn
+
 class NZBGet(object):
     def __init__(self):
 
@@ -70,7 +88,8 @@ class NZBGet(object):
 
         self.nzb_url = (url % val)
 
-        self.server = xmlrpc.client.ServerProxy(self.nzb_url) #,allow_none=True)
+        transport = _TimeoutSafeTransport() if self.nzb_url.startswith('https') else _TimeoutTransport()
+        self.server = xmlrpc.client.ServerProxy(self.nzb_url, transport=transport) #,allow_none=True)
 
     def sender(self, filename, test=False):
         if mylar.CONFIG.NZBGET_PRIORITY:

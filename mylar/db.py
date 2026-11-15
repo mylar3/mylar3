@@ -19,105 +19,99 @@
 
 
 
+import functools
 import os
 import sqlite3
 import threading
 import time
-import queue
 import re
 
 import mylar
 from . import logger
 
-db_lock = threading.Lock()
-mylarQueue = queue.Queue()
+# Serialises writes only - with WAL enabled, reads can run alongside a writer.
+# Re-entrant so upsert can hold it across its UPDATE and INSERT.
+db_lock = threading.RLock()
+
+# One connection per thread per database file, reused across DBConnection() calls.
+_local = threading.local()
 
 def dbFilename(filename="mylar.db"):
 
     return os.path.join(mylar.DATA_DIR, filename)
 
-class WriteOnly:
-
-    def __init__(self):
-        t = threading.Thread(target=self.worker, name="DB-WRITER")
-        t.daemon = True
-        t.start()
-        logger.fdebug('Thread WriteOnly initialized.')
-
-    def worker(self):
-        myDB = DBConnection()
-        #this should be in it's own thread somewhere, constantly polling the queue and sending them to the writer.
-        logger.fdebug('worker started.')
-        while True:
-            thisthread = threading.current_thread().name
-            if not mylarQueue.empty():
-    # Rename the main thread
-                logger.fdebug('[' + str(thisthread) + '] queue is not empty yet...')
-                (QtableName, QvalueDict, QkeyDict) = mylarQueue.get(block=True, timeout=None)
-                logger.fdebug('[REQUEUE] Table: ' + str(QtableName) + ' values: ' + str(QvalueDict) + ' keys: ' + str(QkeyDict))
-                sqlResult = myDB.upsert(QtableName, QvalueDict, QkeyDict)
-                if sqlResult:
-                    mylarQueue.task_done()
-                    return sqlResult
-            else:
-                time.sleep(1)
-                #logger.fdebug('[' + str(thisthread) + '] sleeping until active.')
+@functools.lru_cache(maxsize=256)
+def _compile_regexp(exp):
+    return re.compile(exp)
 
 def _sqlite_regexp(exp, item):
     if exp is None or item is None:
         return False
-    rex = re.compile(exp)
-    return rex.search(item) is not None
+    return _compile_regexp(exp).search(item) is not None
+
+def _thread_connection(path):
+    connections = getattr(_local, 'connections', None)
+    if connections is None:
+        connections = _local.connections = {}
+    connection = connections.get(path)
+    if connection is None:
+        connection = sqlite3.connect(path, timeout=20)
+        connection.row_factory = sqlite3.Row
+        # Support REGEXP in SQLITE queries
+        connection.create_function("REGEXP", 2, _sqlite_regexp, deterministic= True)
+        connections[path] = connection
+    return connection
+
+def close_thread_connections():
+    """Close any connections the calling thread has open (eg. before deleting/replacing the db file)."""
+    connections = getattr(_local, 'connections', None) or {}
+    for connection in connections.values():
+        try:
+            connection.close()
+        except sqlite3.Error:
+            pass
+    connections.clear()
 
 class DBConnection:
 
     def __init__(self, filename="mylar.db"):
 
         self.filename = filename
-        self.connection = sqlite3.connect(dbFilename(filename), timeout=20)
-        self.connection.row_factory = sqlite3.Row
-        self.queue = mylarQueue
-
-        # Support REGEXP in SQLITE queries
-        self.connection.create_function("REGEXP", 2, _sqlite_regexp, deterministic= True)
+        self.connection = _thread_connection(dbFilename(filename))
 
     def fetch(self, query, args=None):
 
-        with db_lock:
+        if query == None:
+            return
 
-            if query == None:
-                return
+        sqlResult = None
+        attempt = 0
 
-            sqlResult = None
-            attempt = 0
-
-            while attempt < 5:
-                try:
-                    if args == None:
-                        #logger.fdebug("[FETCH] : " + query)
-                        cursor = self.connection.cursor()
-                        sqlResult = cursor.execute(query)
-                    else:
-                        #logger.fdebug("[FETCH] : " + query + " with args " + str(args))
-                        cursor = self.connection.cursor()
-                        sqlResult = cursor.execute(query, args)
-                    # get out of the connection attempt loop since we were successful
-                    break
-                except sqlite3.OperationalError as e:
-                    if any(['unable to open database file' in e.args[0], 'database is locked' in e.args[0]]):
-                        logger.warn('Database Error: %s' % e)
-                        attempt += 1
-                        time.sleep(1)
-                    else:
-                        logger.warn('DB error: %s' % e)
-                        raise
-                except sqlite3.DatabaseError as e:
-                    logger.error('Fatal error executing query: %s' % e)
+        while attempt < 5:
+            try:
+                if args == None:
+                    #logger.fdebug("[FETCH] : " + query)
+                    cursor = self.connection.cursor()
+                    sqlResult = cursor.execute(query)
+                else:
+                    #logger.fdebug("[FETCH] : " + query + " with args " + str(args))
+                    cursor = self.connection.cursor()
+                    sqlResult = cursor.execute(query, args)
+                # get out of the connection attempt loop since we were successful
+                break
+            except sqlite3.OperationalError as e:
+                if any(['unable to open database file' in e.args[0], 'database is locked' in e.args[0]]):
+                    logger.warn('Database Error: %s' % e)
+                    attempt += 1
+                    time.sleep(1)
+                else:
+                    logger.warn('DB error: %s' % e)
                     raise
+            except sqlite3.DatabaseError as e:
+                logger.error('Fatal error executing query: %s' % e)
+                raise
 
-            return sqlResult
-
-
+        return sqlResult
 
     def action(self, query, args=None, executemany=False):
 
@@ -141,17 +135,27 @@ class DBConnection:
                         else:
                             sqlResult = self.connection.executemany(query, args)
                     self.connection.commit()
-                    break
+                    return sqlResult
                 except sqlite3.OperationalError as e:
                     if any(['unable to open database file' in e.args[0], 'database is locked' in e.args[0]]):
                         logger.warn('Database Error: %s' % e)
                         logger.warn('sqlresult: %s' %  query)
                         attempt += 1
-                        time.sleep(1)
+                        if attempt >= 5:
+                            logger.error('Database action failed after %s attempts: %s :: %s' % (attempt, query, e))
+                            return None
                     else:
                         logger.error('Database error executing %s :: %s' % (query, e))
                         raise
-            return sqlResult
+                finally:
+                    # never leave a failed statement's transaction open - this thread's connection is reused,
+                    # and an open write transaction keeps the database locked for every other connection
+                    if self.connection.in_transaction:
+                        self.connection.rollback()
+
+                time.sleep(1)
+
+            return None
 
     def select(self, query, args=None):
 
@@ -172,27 +176,20 @@ class DBConnection:
 
 
     def upsert(self, tableName, valueDict, keyDict):
-        thisthread = threading.current_thread().name
-
-        changesBefore = self.connection.total_changes
 
         genParams = lambda myDict: [x + " = ?" for x in list(myDict.keys())]
 
-        query = "UPDATE " + tableName + " SET " + ", ".join(genParams(valueDict)) + " WHERE " + " AND ".join(genParams(keyDict))
+        # hold the write lock across both statements so two threads can't both miss the UPDATE and INSERT duplicates
+        with db_lock:
+            changesBefore = self.connection.total_changes
 
-        self.action(query, list(valueDict.values()) + list(keyDict.values()))
+            query = "UPDATE " + tableName + " SET " + ", ".join(genParams(valueDict)) + " WHERE " + " AND ".join(genParams(keyDict))
 
-        if self.connection.total_changes == changesBefore:
-            query = "INSERT INTO " +tableName +" (" + ", ".join(list(valueDict.keys()) + list(keyDict.keys())) + ")" + \
-                        " VALUES (" + ", ".join(["?"] * len(list(valueDict.keys()) + list(keyDict.keys()))) + ")"
-            self.action(query, list(valueDict.values()) + list(keyDict.values()))
+            if self.action(query, list(valueDict.values()) + list(keyDict.values())) is None:
+                # the UPDATE never ran (database stayed locked) - an INSERT now could create a duplicate row
+                return
 
-
-        #else:
-        #    logger.info('[' + str(thisthread) + '] db is currently locked for writing. Queuing this action until it is free')
-        #    logger.info('Table: ' + str(tableName) + ' Values: ' + str(valueDict) + ' Keys: ' + str(keyDict))
-        #    self.queue.put( (tableName, valueDict, keyDict) )
-        #    #assuming this is coming in from a seperate thread, so loop it until it's free to write.
-        #    #self.queuesend()
-
-
+            if self.connection.total_changes == changesBefore:
+                query = "INSERT INTO " +tableName +" (" + ", ".join(list(valueDict.keys()) + list(keyDict.keys())) + ")" + \
+                            " VALUES (" + ", ".join(["?"] * len(list(valueDict.keys()) + list(keyDict.keys()))) + ")"
+                self.action(query, list(valueDict.values()) + list(keyDict.values()))

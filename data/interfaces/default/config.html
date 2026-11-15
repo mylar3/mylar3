@@ -905,6 +905,11 @@
                                                 <input type="checkbox" id="ddl_prefer_upscaled" name="ddl_prefer_upscaled" value="1" ${config['ddl_prefer_upscaled']} /><label>Prefer HD-Upscale/HD-Digital <small>(if available></small></label>
                                            </div>
                                        </div>
+                                       <div class="row">
+                                           <label>Simultaneous Downloads</label>
+                                           <input type="number" name="ddl_concurrency" id="ddl_concurrency" value="${config['ddl_concurrency']}" min="1" max="5" style="width:4em">
+                                           <small>built-in downloader only (1-5) - never more than one at a time from the same host. Takes effect after a restart.</small>
+                                       </div>
                                        <div class="row checkbox left clearfix">
                                             <input type="checkbox" id="jd2_enable" onclick="initConfigCheckbox($(this));" name="jd2_enable" value="1" ${config['jd2_enable']} /><label>Send to JDownloader2</label>
                                        </div>
@@ -920,7 +925,17 @@
                                                     <input type="text" name="jd2_dest_dir" id="jd2_dest_dir" value="${config['jd2_dest_dir']}" size="30">
                                                     <small>absolute JD2 destination directory</small>
                                                 </div>
+                                                <div class="row">
+                                                    <label>Local Path</label>
+                                                    <input type="text" name="jd2_local_dir" id="jd2_local_dir" value="${config['jd2_local_dir']}" size="30">
+                                                    <small>the Download Path as Mylar sees it (leave blank if JD2 runs on the same machine)</small>
+                                                </div>
                                            </div>
+                                       </div>
+                                       <div class="row">
+                                           <label>PixelDrain API Key</label>
+                                           <input type="password" name="pixeldrain_api_key" id="pixeldrain_api_key" value="${config['pixeldrain_api_key']}" size="30">
+                                           <small>optional - avoids free-tier speed limits &amp; captchas (when using JD2, add the key as a pixeldrain account in JD2 as well)</small>
                                        </div>
                                        %if mylar.EXT_SERVER:
                                        <div class="row checkbox left clearfix">

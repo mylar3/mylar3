@@ -52,12 +52,12 @@ class sabnzbd(object):
                     postdata = {'username': self.sabusername,
                                 'password': self.sabpassword,
                                 'remember_me': 0}
-                    lo = s.post(sabline + 'login/', data=postdata, verify=False)
+                    lo = s.post(sabline + 'login/', data=postdata, verify=mylar.CONFIG.SAB_VERIFY)
 
                     if not bool(s.cookies.get('login_cookie')):
                         logger.fdebug('SABnzbd authentication failed - this may or may not be relevant depending on your configuration.')
 
-                r = s.get(sabline + 'config/general', verify=False)
+                r = s.get(sabline + 'config/general', verify=mylar.CONFIG.SAB_VERIFY)
                 soup = BeautifulSoup(r.content, "html.parser")
                 find_apikey = soup.find(id=re.compile("^apikey(|_display)$")) # id="apikey" for 2.x.x and id="apikey_display" for 3.x.x
                 if find_apikey is not None:

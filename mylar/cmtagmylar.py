@@ -19,6 +19,10 @@ import mylar
 from mylar import logger, notifiers
 
 
+# seconds a single ComicTagger run may take (it queries ComicVine, which can stall)
+CT_TIMEOUT = 15 * 60
+
+
 def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filename=None, module=None, manualmeta=False, readingorder=None, agerating=None):
     if module is None:
         module = ''
@@ -39,7 +43,7 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
     og_filepath = filepath
     try:
         filename = os.path.split(filename)[1]   # just the filename itself
-    except:
+    except Exception:
         logger.warn('Unable to detect filename within directory - I am aborting the tagging. You best check things out.')
         sendnotify("Error - Unable to detect filename within directory. Tagging aborted.", filename, module)
         return "fail"
@@ -139,8 +143,8 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
 
     try:
         #from comictaggerlib import ctversion
-        ct_check = subprocess.check_output([sys.executable, comictagger_cmd, "--version"], stderr=subprocess.STDOUT)
-    except subprocess.CalledProcessError as e:
+        ct_check = subprocess.check_output([sys.executable, comictagger_cmd, "--version"], stderr=subprocess.STDOUT, timeout=120)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
         #logger.warn(module + "[WARNING] "command '{}' return with error (code {}): {}".format(e.cmd, e.returncode, e.output))
         logger.warn(module + '[WARNING] Make sure that you are using the comictagger included with Mylar.')
         tidyup(filepath, new_filepath, new_folder, manualmeta)
@@ -165,7 +169,7 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
 
             tagoptions.extend(["--cv-api-url", cv_api_url])
     else:
-        logger.fdebug('%s ComicTagger v.ct_version being used - personal ComicVine API key not supported in this version. Good luck.' % (module, ct_version))
+        logger.fdebug('%s ComicTagger v.%s being used - personal ComicVine API key not supported in this version. Good luck.' % (module, ct_version))
         use_cvapi = "False"
 
     i = 1
@@ -248,7 +252,16 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
         try:
             # use subprocess to run the command and capture output
             p = subprocess.Popen(script_cmd, stdout=subprocess.PIPE, text=True, stderr=subprocess.STDOUT)
-            out, err = p.communicate()
+            try:
+                out, err = p.communicate(timeout=CT_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                # a stalled ComicVine lookup must not hold up post-processing indefinitely
+                p.kill()
+                p.communicate()
+                logger.warn('%s[COMIC-TAGGER] Timed out after %s seconds tagging %s - processing without metatagging.' % (module, CT_TIMEOUT, filename))
+                sendnotify('Error - ComicTagger timed out.', filename, module)
+                tidyup(og_filepath, new_filepath, new_folder, manualmeta)
+                return 'fail'
             #logger.info(out)
             #logger.info(err)
             #if out is not None:
@@ -276,7 +289,7 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
                     try:
                         os.rename(filepath, filepath_new)
                         filepath = filepath_new
-                    except:
+                    except Exception:
                         logger.warn('%s unable to rename file to accomodate metatagging cbz to the same filename' % module)
                 if not os.path.isfile(filepath):
                     logger.fdebug('%s Trying utf-8 conversion.' % module)
@@ -313,11 +326,13 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
                 logger.fdebug('%s Output: %s' % (module,out))
                 logger.warn('%s[COMIC-TAGGER] Unable to locate file: %s' % (module, filename))
                 file_error = 'file not found||' + filename
+                tidyup(og_filepath, new_filepath, new_folder, manualmeta)
                 return file_error
             elif 'not a comic archive!' in out:
                 logger.fdebug('%s Output: %s' % (module,out))
                 logger.warn('%s[COMIC-TAGGER] Unable to locate file: %s' % (module, filename))
                 file_error = 'file not found||%s' % filename
+                tidyup(og_filepath, new_filepath, new_folder, manualmeta)
                 return file_error
             else:
                 if 'Save complete' not in out:

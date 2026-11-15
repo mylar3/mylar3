@@ -102,6 +102,8 @@ def sendfiles(filelist):
 
 
 def sendtohome(sftp, remotepath, filelist, transport):
+    import paramiko  # availability already verified by sendfiles()
+
     fhost = mylar.CONFIG.TAB_HOST.find(':')
     host = mylar.CONFIG.TAB_HOST[:fhost]
     port = int(mylar.CONFIG.TAB_HOST[fhost +1:])
@@ -143,7 +145,7 @@ def sendtohome(sftp, remotepath, filelist, transport):
                 logger.info('Comic Folder does not Exist, creating ' + chkdir )
                 try:
                     sftp.mkdir(chkdir)
-                except :
+                except Exception:
                     # Fallback to default behavior
                     logger.info('Could not create Comic Folder, adding to device root')
                 else :
@@ -159,7 +161,7 @@ def sendtohome(sftp, remotepath, filelist, transport):
         try:
             sftp.stat(remotesend)
         except IOError as e:
-            if e[0] == 2:
+            if e.errno == 2:
                 filechk = False
         else:
             filechk = True

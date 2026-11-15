@@ -21,7 +21,7 @@ import time
 import sys
 import datetime
 from datetime import timedelta
-import cfscrape
+from mylar import cfcompat as cfscrape
 
 import mylar
 from mylar import logger, helpers
@@ -58,7 +58,7 @@ class wwt(object):
             resultpages = soup.find("p", {"align": "center"})
             try:
                 pagelist = resultpages.findAll("a")
-            except:
+            except Exception:
                 logger.info('No results found for %s' % self.query)
                 return
 

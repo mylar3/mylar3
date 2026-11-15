@@ -23,7 +23,7 @@ import os
 import requests
 from bs4 import BeautifulSoup
 from http.cookiejar import LWPCookieJar
-import cfscrape
+from mylar import cfcompat as cfscrape
 
 from operator import itemgetter
 
@@ -84,7 +84,7 @@ class info32p(object):
                     self.status = True
                     try:
                         mylar.INKDROPS_32P = int(math.floor(float(lses.inkdrops['results'][0]['inkdrops'])))
-                    except:
+                    except Exception:
                         mylar.INKDROPS_32P = lses.inkdrops['results'][0]['inkdrops']
                 else:
                     logger.fdebug('self.error: %s / self.method: %s' % (loginses['error'], loginses['method']))
@@ -284,7 +284,7 @@ class info32p(object):
 
                     try:
                         results = t.json()
-                    except:
+                    except Exception:
                         results = t.text
 
                     if len(results) == 0:
@@ -556,7 +556,7 @@ class info32p(object):
 
             try:
                 j = r.json()
-            except:
+            except Exception:
                 logger.warn('Error - response from session-based skey check was not JSON: %s' % r.text)
                 return False
 
@@ -571,7 +571,7 @@ class info32p(object):
             else:
                 try:
                     self.inkdrops = d.json()
-                except:
+                except Exception:
                     logger.error('Inkdrop result did not return valid JSON, unable to verify response')
                 else:
                     logger.fdebug('inkdrops: %s' % self.inkdrops)
@@ -613,7 +613,7 @@ class info32p(object):
             try:
                 logger.debug('%s Trying to analyze login JSON reply from 32P: %s' % (self.module, r.text))
                 d = r.json()
-            except:
+            except Exception:
                 logger.debug('%s Request URL: %s \n Content: %s \n History: %s' % (self.module, r.url ,r.text, r.history))
                 logger.error('%s The data returned by the login page was not JSON: %s' % (self.module, r.text))
                 self.error = {'status':'JSON not returned', 'message':r.text}

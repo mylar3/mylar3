@@ -25,6 +25,12 @@ import requests
 import mylar
 from mylar import db, helpers, logger, search, search_filer
 
+LINK_TYPE = 'GC-Media'
+MAX_HOPS = 5
+TIMEOUT = (30, 60)
+CHUNK_SIZE = 1024 * 1024
+
+
 class MediaFire(object):
 
     def __init__(self):
@@ -33,6 +39,15 @@ class MediaFire(object):
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/110.0.5481.178 Safari/537.36"
         }
         self.session = requests.Session()
+        self.session.headers.update(self.headers)
+        if mylar.CONFIG.ENABLE_PROXY:
+            self.session.proxies.update({
+                'http':  mylar.CONFIG.HTTP_PROXY,
+                'https': mylar.CONFIG.HTTPS_PROXY
+            })
+
+    def _failure(self, filename=None):
+        return {"success": False, "filename": filename, "path": None, "link_type_failure": LINK_TYPE}
 
     def extractDownloadLink(self, contents):
         for line in contents.splitlines():
@@ -42,104 +57,63 @@ class MediaFire(object):
 
     def ddl_download(self, url, id, issueid):
         url_origin = url
-
-        while True:
-            t = self.session.get(
-                    url,
-                    verify=True,
-                    headers=self.headers,
-                    stream=True,
-                    timeout=(30,30)
-                )
-
-            if 'Content-Disposition' in t.headers:
-                # This is the file
-                break
-
-            # Need to redirect with confiramtion
-            url = self.extractDownloadLink(t.text)
-
-            if url is None:
-                #link no longer valid
-                return {"success": False, "filename": None, "path": None, "link_type_failure": 'GC-Media'}
-
-        m = re.search(
-            'filename="(.*)"', t.headers['Content-Disposition']
-        )
-        filename = m.groups()[0]
-        filename = filename.encode('iso8859').decode('utf-8')
-
-        file, ext = os.path.splitext(filename)
-        filename = '%s[__%s__]%s' % (file, issueid, ext)
-
+        filepath = None
         try:
-            filesize = int(t.headers['Content-Length'])
-        except Exception:
-            filesize = 0
+            # follow MediaFire's confirmation page(s) until the file itself is returned
+            for _hop in range(MAX_HOPS):
+                t = self.session.get(url, verify=True, stream=True, timeout=TIMEOUT)
+                if t.status_code != 200:
+                    t.close()
+                    logger.warn('[MediaFire] HTTP %s returned for %s' % (t.status_code, url))
+                    return self._failure()
+                if 'Content-Disposition' in t.headers:
+                    break
+                url = self.extractDownloadLink(t.text)
+                t.close()
+                if url is None:
+                    logger.warn('[MediaFire] Link no longer valid: %s' % url_origin)
+                    return self._failure()
+            else:
+                logger.warn('[MediaFire] Too many redirects resolving %s' % url_origin)
+                return self._failure()
 
-        fileinfo = {'filename': filename,
-                    'filesize': filesize}
+            with t:
+                filename = mylar.getcomics.download_filename(t, issueid)
+                try:
+                    filesize = int(t.headers['Content-Length'])
+                except (KeyError, ValueError):
+                    filesize = 0
+                filepath = os.path.join(self.dl_location, filename)
 
-        logger.fdebug('Downloading...')
-        logger.fdebug('%s [%s bytes]' % (filename, filesize))
-        logger.fdebug('From: %s' % url_origin)
-        logger.fdebug('To: %s' % os.path.join(self.dl_location, filename))
-
-        myDB = db.DBConnection()
-        ## write the filename to the db for tracking purposes...
-        logger.fdebug('[Writing to db: %s' % (filename))
-        myDB.upsert(
-            'ddl_info',
-            {'filename': str(filename), 'remote_filesize': str(filesize), 'size': helpers.human_size(filesize)},
-            {'id': id},
-        )
-        return self.mediafire_dl(url, id, fileinfo, issueid)
-
-    def mediafire_dl(self, url, id, fileinfo, issueid):
-        filepath = os.path.join(self.dl_location, fileinfo['filename'])
-
-        myDB = db.DBConnection()
-        myDB.upsert(
-            'ddl_info',
-            {'tmp_filename': fileinfo['filename']},  # tmp_filename should be all that's needed to be updated at this point...
-            {'id': id},
-        )
-
-        try:
-            response = self.session.get(
-                    url,
-                    verify=True,
-                    headers=self.headers,
-                    stream=True,
-                    timeout=(30,30)
+                logger.fdebug('[MediaFire] Downloading %s [%s bytes] from %s to %s' % (filename, filesize, url_origin, filepath))
+                myDB = db.DBConnection()
+                ## write the filename to the db for tracking purposes...
+                myDB.upsert(
+                    'ddl_info',
+                    {'filename': str(filename), 'remote_filesize': str(filesize), 'size': helpers.human_size(filesize),
+                     'tmp_filename': filename},
+                    {'id': id},
                 )
+                with open(filepath, 'wb') as f:
+                    for chunk in t.iter_content(chunk_size=CHUNK_SIZE):
+                        if chunk:
+                            f.write(chunk)
 
-            logger.fdebug('[MediaFire] now writing....')
-            with open(filepath, 'wb') as f:
-                for chunk in response.iter_content(chunk_size=4096):
-                    if chunk:
-                        f.write(chunk)
-                        f.flush()
-
+            actual = os.path.getsize(filepath)
+            if filesize and actual != filesize:
+                raise IOError('incomplete download - received %s of %s bytes' % (actual, filesize))
+            logger.fdebug('[MediaFire] download completed - downloaded %s / %s' % (actual, filesize))
         except Exception as e:
-            logger.fdebug('[MediaFire][ERROR] %s' % e)
-            if 'EBLOCKED' in str(e):
-                logger.fdebug('[MediaFire] Content has been removed - we should move on to the next one at this point.')
-            return {"success": False, "filename": None, "path": None, "link_type_failure": 'GC-Media'}
+            logger.warn('[MediaFire][ERROR] %s' % e)
+            if filepath and os.path.exists(filepath):
+                try:
+                    os.remove(filepath)
+                except OSError:
+                    pass
+            return self._failure()
 
-        try:
-            filesize = os.stat(filepath).st_size
-        except FileNotFoundError:
-            return {"success": false, "filenme": None, "path": None}
-        else:
-            logger.fdebug('[MediaFire] download completed - downloaded %s / %s' % (filesize, fileinfo['filesize']))
-
-        logger.fdebug('[MediaFire] ddl_linked - filename: %s' % fileinfo['filename'])
-
-        file, ext = os.path.splitext(fileinfo['filename'])
-        if ext == '.zip':
+        logger.fdebug('[MediaFire] ddl_linked - filename: %s' % filename)
+        if os.path.splitext(filename)[1].lower() == '.zip':
             ggc = mylar.getcomics.GC()
-            return ggc.zip_zip(id, str(filepath), fileinfo['filename'])
-        else:
-            return {"success": True, "filename": fileinfo['filename'], "path": str(filepath)}
-
+            return ggc.zip_zip(id, str(filepath), filename)
+        return {"success": True, "filename": filename, "path": str(filepath)}

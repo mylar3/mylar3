@@ -56,3 +56,30 @@ Haunted Horror 029(2017)(Digital)(TLK-EMPIRE-HD).cbr,Haunted Horror,029,2017,Non
 "Excalibur, 2019-11-20 (02) (digital) (Glorith-HD).cbr",Excalibur,02,2019,None,False,
 Weapon Zero T-2.cbz,Weapon Zero,T-2,None,None,True,Prefix string issues not yet supported
 God Is Dead The Book of Acts Alpha.cbz,God Is Dead The Book of Acts,Alpha,None,None,True,Pure string issue not yet covered
+Batman v3 001 (2016).cbz,Batman,001,2016,v3,False,
+Batman Vol. 3 001 (2016).cbz,Batman,001,2016,v3,False,
+Batman Vol 3 #001 (2016).cbz,Batman,001,2016,v3,False,
+Batman (2016) 001.cbz,Batman,001,2016,None,False,year before issue number
+Batman 001 (of 12) (2016).cbz,Batman,001,2016,None,False,
+Batman Annual 001 (2017).cbz,Batman Annual,001,2017,None,False,
+Batman -1 (1994).cbz,Batman,-1,1994,None,False,negative issue number
+Batman 000 (2016).cbz,Batman,000,2016,None,False,
+Batman 001.1 (2016).cbz,Batman,001.1,2016,None,False,
+Batman 5AU (2013).cbz,Batman,5 AU,2013,None,False,
+Batman 15.MU (2013).cbz,Batman,15 MU,2013,None,False,
+Batman ½ (2016).cbz,Batman,½,2016,None,False,
+Batman 001 - The Court of Owls (2011).cbz,Batman,001,2011,None,False,issue title after number
+Batman - The Long Halloween 001 (1996).cbz,Batman - The Long Halloween,001,1996,None,False,
+Batman 001 (2016) (Digital) (Zone-Empire).cbr,Batman,001,2016,None,False,
+Batman 001 (2016)(Digital)(Zone-Empire).cbr,Batman,001,2016,None,False,no spaces between brackets
+Batman_001_(2016).cbz,Batman,001,2016,None,False,
+Batman 001 (2016-06-15).cbz,Batman,001,2016,None,False,full date as year
+Batman 001 (June 2016).cbz,Batman,001,2016,None,False,
+Batman '66 001 (2013).cbz,Batman '66,001,2013,None,False,
+Batman Beyond 2.0 001 (2013).cbz,Batman Beyond 2.0,001,2013,None,False,decimal in series name
+Iron Man 2020 001 (2020).cbz,Iron Man 2020,001,2020,None,False,year-like number in series name
+Saga Vol. 1 (2012) (TPB).cbz,Saga,1,2012,v1,False,
+Detective Comics #1027 (2020) (Digital) (Zone-Empire).cbr,Detective Comics,1027,2020,None,False,
+Avengers vs. X-Men 001 (2012).cbz,Avengers vs X-Men,001,2012,None,False,
+Batman 001 [2016].cbz,Batman,001,2016,None,True,year in square brackets is not detected
+Batman 1/2 (2016).cbz,Batman,1/2,2016,None,True,slash fraction parsed as series 'Batman 1' issue 2 (½ works)

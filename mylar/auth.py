@@ -40,12 +40,12 @@ def check_credentials(username, password):
     edc = encrypted.Encryptor(forms_pass, logon=True)
     ed_chk = edc.decrypt_it()
     if mylar.CONFIG.ENCRYPT_PASSWORDS is True:
-        if username == forms_user and all([ed_chk['status'] is True, ed_chk['password'] == password]):
+        if encrypted.secret_matches(username, forms_user) and all([ed_chk['status'] is True, encrypted.secret_matches(password, ed_chk['password'])]):
             return None
         else:
             return "Incorrect username or password."
     else:
-        if username == forms_user and password == forms_pass:
+        if encrypted.secret_matches(username, forms_user) and encrypted.secret_matches(password, forms_pass):
             return None
         else:
             return "Incorrect username or password."

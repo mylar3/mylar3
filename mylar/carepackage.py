@@ -15,6 +15,7 @@ from operator import itemgetter
 from glob import glob
 import mylar
 from mylar import config, logger, encrypted, versioncheck
+import sqlite3
 import zipfile
 
 class carePackage(object):
@@ -319,7 +320,7 @@ class carePackage(object):
                         ib = str(i).replace("\"", "").strip()
                     else:
                         ib = i
-                except:
+                except Exception:
                     ib = i
                 flattened.append(str(ib))
         return flattened
@@ -327,6 +328,13 @@ class carePackage(object):
 
     def panicbutton(self):
         dbpath = os.path.join(mylar.DATA_DIR, 'mylar.db')
+        try:
+            # flush any WAL contents into mylar.db so the packaged copy is complete
+            conn = sqlite3.connect(dbpath)
+            conn.execute('PRAGMA wal_checkpoint(PASSIVE)')
+            conn.close()
+        except Exception as e:
+            logger.warn('[CAREPACKAGE] Unable to checkpoint database before packaging: %s' % e)
         with zipfile.ZipFile(self.panicfile, 'w') as zip:
             zip.write(self.filename, os.path.basename(self.filename))
             zip.write(dbpath, os.path.basename(dbpath))

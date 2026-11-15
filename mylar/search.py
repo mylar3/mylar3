@@ -38,7 +38,6 @@ from mylar.downloaders import airdcpp
 import feedparser
 import requests
 import os
-import errno
 import sys
 import re
 import time
@@ -53,7 +52,37 @@ import shutil
 from operator import itemgetter
 from wsgiref.handlers import format_date_time
 import traceback
+import threading
 
+
+
+# (connect, read) seconds for indexer requests - without a timeout a hung indexer stalls every search
+PROVIDER_TIMEOUT = (30, 90)
+
+
+def nzb_download_problem(response):
+    """Why a downloaded 'nzb' is unusable, or None if it looks like a real nzb."""
+    if response.status_code != 200:
+        return 'HTTP %s' % response.status_code
+    raw = response.content[:4096].lstrip()
+    head = raw.lower()
+    if b'<nzb' in head:
+        return None
+    if b'<error' in head:
+        m = re.search(rb'description="([^"]*)"', raw, re.I)
+        return 'indexer returned an error: %s' % (m.group(1).decode('utf-8', 'replace') if m else raw[:200].decode('utf-8', 'replace'))
+    return 'response is not an nzb file'
+
+
+def provider_http_problem(status_code):
+    """Reason to temporarily block a provider for this HTTP status, or None if the response is usable."""
+    if status_code in (401, 403):
+        return 'Access denied (HTTP %s) - check the API key for this provider' % status_code
+    if status_code == 429:
+        return 'Rate limited (HTTP 429)'
+    if status_code == 404 or status_code >= 500:
+        return 'Unavailable Indexer (HTTP %s)' % status_code
+    return None
 
 def search_init(
     ComicName,
@@ -1143,6 +1172,12 @@ def NZB_SEARCH(
                     # logger.fdebug('[SSL: ' + str(verify) + '] Search URL: ' + findurl)
                     logger.fdebug('[SSL: %s] Search URL: %s' % (verify, logsearch))
 
+                    if helpers.block_provider_check(tmpprov):
+                        # blocked earlier in this search (eg. a bad API key on the first query) - don't keep asking
+                        logger.fdebug('[%s] Provider is temporarily blocked - skipping this query.' % tmpprov)
+                        is_info['foundc']['status'] = False
+                        break
+
                     # check search time here
                     if localbypass is False and foundc['lastrun'] != 0:
                         diff = check_time(foundc['lastrun'])
@@ -1154,53 +1189,32 @@ def NZB_SEARCH(
 
                     try:
                         r = requests.get(
-                            findurl, params=payload, verify=verify, headers=headers
+                            findurl, params=payload, verify=verify, headers=headers, timeout=PROVIDER_TIMEOUT
                         )
-                        r.raise_for_status()
                     except requests.exceptions.Timeout as e:
                         logger.warn(
                             'Timeout occured fetching data from %s: %s' % (nzbprov, e)
                         )
                         is_info['foundc']['status'] = False
                         break
-                    except requests.exceptions.ConnectionError as e:
+                    except requests.exceptions.RequestException as e:
+                        # connection refused / DNS failure / reset - the indexer is unreachable right now
                         logger.warn(
                             'Connection error trying to retrieve data from %s: %s'
                             % (nzbprov, e)
                         )
-                        logger.warn(
-                            '[%s]Connection error trying to retrieve data from %s: %s'
-                            % (errno, nzbprov, e)
-                        )
-                        if any(
-                            [
-                                errno.ETIMEDOUT,
-                                errno.ECONNREFUSED,
-                                errno.EHOSTDOWN,
-                                errno.EHOSTUNREACH,
-                            ]
-                        ):
-                            helpers.disable_provider(tmpprov, 'Connection Refused.')
+                        helpers.disable_provider(tmpprov, 'Unreachable: %s' % type(e).__name__)
+                        logger.warn('Aborting search due to Provider unavailability')
                         is_info['foundc']['status'] = False
                         break
-                    except requests.exceptions.RequestException as e:
+                    blocked = provider_http_problem(r.status_code)
+                    if blocked:
                         logger.warn(
-                            '[%s]General Error fetching data from %s: %s'
-                            % (errno.errorcode, nzbprov, e)
+                            'Unable to retrieve search results from %s [Status Code returned: %s] - %s'
+                            % (tmpprov, r.status_code, blocked)
                         )
-                        if any(
-                            [
-                                errno.ETIMEDOUT,
-                                errno.ECONNREFUSED,
-                                errno.EHOSTDOWN,
-                                errno.EHOSTUNREACH,
-                            ]
-                        ):
-                            helpers.disable_provider(tmpprov, 'Connection Refused.')
-                            logger.warn(
-                                'Aborting search due to Provider unavailability'
-                            )
-                            is_info['foundc']['status'] = False
+                        helpers.disable_provider(tmpprov, blocked)
+                        is_info['foundc']['status'] = False
                         break
                     is_info['foundc']['lastrun'] = time.time()
                     logger.info('setting lastrun for %s to %s' % (is_info['foundc']['provider'], time.ctime(is_info['foundc']['lastrun'])))
@@ -1317,9 +1331,9 @@ def verification(verified_matches, is_info):
             if verified['downloadit']:
                 try:
                     if verified['chkit']:
-                        helpers.checkthe_id(ComicID, verified['chkit'])
-                except Exception:
-                    pass
+                        helpers.checkthe_id(is_info['ComicID'], verified['chkit'])
+                except Exception as e:
+                    logger.warn('[SEARCH] Unable to record matched id for ComicID %s: %s' % (is_info.get('ComicID'), e))
                 # generate nzbname
                 nzbname = nzbname_create(
                     is_info['nzbprov'], info=verified_matches, title=verified['ComicTitle']
@@ -1537,7 +1551,62 @@ def verification(verified_matches, is_info):
     return is_info #foundc
 
 
+_searchlock_owner = None
+
+
+def _take_searchlock():
+    global _searchlock_owner
+    mylar.SEARCHLOCK = True
+    _searchlock_owner = threading.get_ident()
+
+
 def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
+    """Search for one issue (issueid) or everything Wanted.
+
+    Wraps the search so that an unexpected error can never leave mylar.SEARCHLOCK set (which
+    would stop every later search, and make the RSS check wait forever), and so that a request
+    for a specific issue that arrives while another search holds the lock is queued rather than
+    dropped."""
+    global _searchlock_owner
+    if mylar.SEARCHLOCK is True and issueid and not manual and rsschecker is None:
+        if _requeue_search(issueid):
+            return {'status': 'QUEUED'}
+    try:
+        return _searchforissue(issueid=issueid, new=new, rsschecker=rsschecker, manual=manual)
+    except Exception as e:
+        logger.error('[SEARCH] Search for %s failed unexpectedly: %s' % (issueid or ('RSS' if rsschecker else 'all Wanted issues'), e))
+        logger.error(traceback.format_exc())
+        return {'status': False}
+    finally:
+        if mylar.SEARCHLOCK is True and _searchlock_owner == threading.get_ident():
+            mylar.SEARCHLOCK = False
+        if _searchlock_owner == threading.get_ident():
+            _searchlock_owner = None
+
+
+def _row_value(row, *keys):
+    for key in keys:
+        try:
+            return row[key]
+        except (IndexError, KeyError, TypeError):
+            continue
+    return None
+
+
+def _requeue_search(issueid):
+    """Put a single-issue search back on the search queue to run once the current search ends."""
+    myDB = db.DBConnection()
+    row = myDB.selectone('SELECT ComicID FROM issues WHERE IssueID=?', [issueid]).fetchone()
+    if row is None:
+        row = myDB.selectone('SELECT ComicID FROM annuals WHERE IssueID=?', [issueid]).fetchone()
+    if row is None:
+        return False
+    logger.info('A search is currently in progress - queueing IssueID %s to be searched afterwards.' % issueid)
+    mylar.SEARCH_QUEUE.put({'issueid': issueid, 'comicid': row['ComicID']})
+    return True
+
+
+def _searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
     if rsschecker == 'yes':
         while mylar.SEARCHLOCK is True:
            # logger.info(
@@ -1598,7 +1667,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                     'Initiating RSS Search Scan at the scheduled interval of %s minutes'
                     % mylar.CONFIG.RSS_CHECKINTERVAL
                 )
-                mylar.SEARCHLOCK = True
+                _take_searchlock()
             else:
                 logger.info('Initiating check to add Wanted items to Search Queue....')
 
@@ -2008,7 +2077,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                         'seriesyear': SeriesYear,
                         'issueid': result['IssueID'],
                         'comicid': result['ComicID'],
-                        'smode': smode,
+                        'smode': result['mode'],
                         'booktype': booktype,
                     }
 
@@ -2294,7 +2363,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                     mylar.SEARCHLOCK = False
         else:
             try:
-                mylar.SEARCHLOCK = True
+                _take_searchlock()
                 result = myDB.selectone(
                     'SELECT * FROM issues where IssueID=?', [issueid]
                 ).fetchone()
@@ -2485,6 +2554,7 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                     -1
                 ]
                 tracebackline = traceback.format_exc()
+                err_row = locals().get('result')
 
                 except_line = {
                     'exc_type': exc_type,
@@ -2496,13 +2566,14 @@ def searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                     'err': str(err),
                     'err_text': err_text,
                     'traceback': tracebackline,
-                    'comicname': result['ComicName'],
-                    'issuenumber': result['Issue_Number'],
+                    # story-arc rows use IssueNumber, and the error may happen before booktype is known
+                    'comicname': _row_value(err_row, 'ComicName'),
+                    'issuenumber': _row_value(err_row, 'Issue_Number', 'IssueNumber'),
                     #'seriesyear': SeriesYear,
-                    'issueid': result['IssueID'],
-                    'comicid': result['ComicID'],
-                    'smode': smode,
-                    'booktype': booktype,
+                    'issueid': _row_value(err_row, 'IssueID'),
+                    'comicid': _row_value(err_row, 'ComicID'),
+                    'smode': locals().get('smode'),
+                    'booktype': locals().get('booktype'),
                 }
 
                 helpers.log_that_exception(except_line)
@@ -3033,13 +3104,22 @@ def searcher(
                 )
 
         try:
-            r = requests.get(down_url, params=payload, verify=verify, headers=headers)
+            r = requests.get(down_url, params=payload, verify=verify, headers=headers, timeout=PROVIDER_TIMEOUT)
 
         except Exception as e:
             logger.warn('Error fetching data from %s: %s' % (tmpprov, e))
             return "sab-fail"
 
         logger.fdebug('Status code returned: %s' % r.status_code)
+        # public torrent / 32P results also pass through here (and go to the torrent client later)
+        nzb_problem = nzb_download_problem(r) if provider_stat['type'] != 'torrent' else None
+        if nzb_problem:
+            # an indexer error page (rate limit, bad id, ...) must not be handed to the downloader as an nzb
+            logger.warn('[%s] Unable to download nzb from %s: %s' % (tmpprov, link, nzb_problem))
+            blocked = provider_http_problem(r.status_code)
+            if blocked:
+                helpers.disable_provider(tmpprov, blocked)
+            return "sab-fail"
         try:
             nzo_info['filename'] = r.headers['x-dnzb-name']
             filen = r.headers['x-dnzb-name']
@@ -3072,8 +3152,8 @@ def searcher(
                 if filen.endswith('";'):
                     filen = re.sub(r'\"\;', '', filen).strip()
                 logger.fdebug('filename within nzb: %s' % filen)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.fdebug('Unable to determine filename from nzb response headers: %s' % e)
 
         if filen is None:
             if payload is None:
@@ -3097,8 +3177,8 @@ def searcher(
                 r'[\s\s+]', '', filen
             )  # make sure we remove the extra spaces.
             logger.fdebug('[FILENAME] filename (remove chars): %s' % filen)
-            filen = re.sub('.cbr', '', filen).strip()
-            filen = re.sub('.cbz', '', filen).strip()
+            filen = re.sub(r'\.cbr', '', filen, flags=re.I).strip()
+            filen = re.sub(r'\.cbz', '', filen, flags=re.I).strip()
             logger.fdebug('[FILENAME] nzbname : %s' % filen)
             # filen = re.sub('\s', '.', filen)
             logger.fdebug('[FILENAME] end nzbname: %s' % filen)
@@ -3152,10 +3232,7 @@ def searcher(
             nzbpath = os.path.join(mylar.CONFIG.CACHE_DIR, nzbname)
 
             with open(nzbpath, 'wb') as f:
-                for chunk in r.iter_content(chunk_size=1024):
-                    if chunk:  # filter out keep-alive new chunks
-                        f.write(chunk)
-                        f.flush()
+                f.write(r.content)
 
     # blackhole
     sent_to = None

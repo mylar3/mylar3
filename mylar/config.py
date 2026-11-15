@@ -18,6 +18,7 @@ from collections import OrderedDict
 from operator import itemgetter
 
 import os
+import sys
 import errno
 import glob
 import json
@@ -101,6 +102,7 @@ _CONFIG_DEFINITIONS = OrderedDict({
     'CLEANUP_STRAYS': (bool, 'General', False),
     'SECURE_DIR': (str, 'General', None),
     'ENCRYPT_PASSWORDS': (bool, 'General', False),
+    'DB_WAL_MODE': (bool, 'General', True),
     'BACKUP_ON_START': (bool, 'General', False),
     'BACKUP_LOCATION': (str, 'General', None),
     'BACKUP_RETENTION': (int, 'General', 4),
@@ -145,6 +147,7 @@ _CONFIG_DEFINITIONS = OrderedDict({
     'HTTPS_FORCE_ON' : (bool, 'Interface', False),
     'AUTHENTICATION' : (int, 'Interface', 0),
     'LOGIN_TIMEOUT': (int, 'Interface', 43800),
+    'CSRF_PROTECTION': (bool, 'Interface', True),
     'ALPHAINDEX': (bool, 'Interface', True),
     'CHERRYPY_LOGGING': (bool, 'Interface', False),
     'INSTANCE_NAME': (str, 'Interface', None),
@@ -153,6 +156,7 @@ _CONFIG_DEFINITIONS = OrderedDict({
     'API_KEY' : (str, 'API', None),
 
     'CVAPI_RATE' : (int, 'CV', 2),
+    'CV_CACHE_TTL' : (int, 'CV', 10),  # minutes to reuse identical ComicVine responses (0 = off)
     'COMICVINE_API': (str, 'CV', None),
     'COMICVINE_URL': (str, 'CV', 'https://comicvine.gamespot.com/api/'),
     'IGNORED_PUBLISHERS' : (str, 'CV', ""),
@@ -283,6 +287,7 @@ _CONFIG_DEFINITIONS = OrderedDict({
     'SAB_PASSWORD': (str, 'SABnzbd', None),
     'SAB_APIKEY': (str, 'SABnzbd', None),
     'SAB_CATEGORY': (str, 'SABnzbd', None),
+    'SAB_VERIFY': (bool, 'SABnzbd', False),  # verify SABnzbd's https certificate (off by default for self-signed certs)
     'SAB_PRIORITY': (str, 'SABnzbd', "Default"),
     'SAB_TO_MYLAR': (bool, 'SABnzbd', False),
     'SAB_DIRECTORY': (str, 'SABnzbd', None),
@@ -377,9 +382,15 @@ _CONFIG_DEFINITIONS = OrderedDict({
     'ENABLE_PROXY': (bool, 'DDL', False),
     'HTTP_PROXY': (str, 'DDL', None),
     'HTTPS_PROXY': (str, 'DDL', None),
+    'DDL_CONCURRENCY': (int, 'DDL', 2),  # built-in downloader: downloads at once (never more than one per host), 1-5
     'JD2_ENABLE': (bool, 'DDL', False),
     'JD2_DEST_DIR': (str, 'DDL', None),
+    'JD2_LOCAL_DIR': (str, 'DDL', None),  # JD2_DEST_DIR as seen by Mylar (when JD2 runs in another container/host)
     'JD2_URL': (str, 'DDL', None),
+    'JD2_STALL_MINUTES': (int, 'DDL', 30),  # fail a JD2 download (and try the next host) after this long without progress
+    'PIXELDRAIN_API_KEY': (str, 'DDL', None),
+    'PIXELDRAIN_COOLDOWN': (int, 'DDL', 60),  # minutes to prefer other hosts after pixeldrain rate-limits
+    'DDL_MAIN_COOLDOWN': (int, 'DDL', 30),  # minutes to prefer other hosts after the GetComics main/mirror servers rate-limit (HTTP 429)
 
     'ENABLE_AIRDCPP': (bool, 'DCPP', False),
     'AIRDCPP_HOST': (str, 'DCPP', ""),
@@ -526,12 +537,12 @@ class Config(object):
                 try:
                     CONFIG_VERSION = config.getint('General', 'config_version')
                     OLDCONFIG_VERSION = CONFIG_VERSION
-                except:
+                except Exception:
                     CONFIG_VERSION = 0
                     OLDCONFIG_VERSION = 0
                 try:
                     MINIMALINI = config.getboolean('General', 'minimal_ini')
-                except:
+                except Exception:
                     MINIMALINI = False
 
         setattr(self, 'CONFIG_VERSION', CONFIG_VERSION)
@@ -584,26 +595,26 @@ class Config(object):
                                 config.remove_option(bv[0], bv[1].lower())
                             self.WRITE_THE_CONFIG = True
                         break
-                except:
+                except Exception:
                     pass
 
             if all([k != 'CONFIG_VERSION', k != 'MINIMAL_INI']):
                 try:
                     if v[0] == str and any([value == "", value is None, len(value) == 0, value == 'None']):
                         value = v[2]
-                except:
+                except Exception:
                     value = v[2]
 
                 try:
                     if v[0] == bool:
                         value = self.argToBool(value)
-                except:
+                except Exception:
                     value = self.argToBool(v[2])
                 try:
 
                     if all([v[0] == int, str(value).isdigit()]):
                         value = int(value)
-                except:
+                except Exception:
                     value = v[2]
 
                 setattr(self, k, value)
@@ -740,7 +751,7 @@ class Config(object):
                 if all([self.RTORRENT_SSL is True, not self.RTORRENT_HOST.startswith('http')]):
                     self.RTORRENT_HOST = 'https://' + self.RTORRENT_HOST
                     config.set('Rtorrent', 'rtorrent_host', self.RTORRENT_HOST)
-            except:
+            except Exception:
                 pass
             config.remove_option('Rtorrent', 'rtorrent_ssl')
             logger.info('Successfully removed oudated config entries.')
@@ -1035,17 +1046,17 @@ class Config(object):
                             value = default
                         else:
                             value = str(value)
-                    except:
+                    except Exception:
                         value = default
                 try:
                     if definition_type == bool:
                         value = self.argToBool(value)
-                except:
+                except Exception:
                     value = self.argToBool(default)
                 try:
                     if all([definition_type == int, str(value).isdigit()]):
                         value = int(value)
-                except:
+                except Exception:
                     value = default
 
                 #just to ensure defaults are properly set...
@@ -1159,6 +1170,7 @@ class Config(object):
                             'OPDS_PASSWORD':         ('OPDS', 'opds_password', self.OPDS_PASSWORD),
                             'PP_SSHPASSWD':          ('AutoSnatch', 'pp_sshpasswd', self.PP_SSHPASSWD),
                             'EMAIL_PASSWORD':        ('Email','email_password', self.EMAIL_PASSWORD),
+                            'PIXELDRAIN_API_KEY':    ('DDL', 'pixeldrain_api_key', self.PIXELDRAIN_API_KEY),
                             })
 
         new_encrypted = 0
@@ -1225,7 +1237,7 @@ class Config(object):
             if self.SAB_HOST.endswith('/'):
                 logger.fdebug("Auto-correcting trailing slash in SABnzbd url (not required)")
                 self.SAB_HOST = self.SAB_HOST[:-1]
-        except:
+        except Exception:
             pass
 
         if any([self.HTTP_ROOT is None, self.HTTP_ROOT == '/']):
@@ -1551,7 +1563,7 @@ class Config(object):
                         chkpass = True
                     elif e.errno == 17: #file_already_exists
                         chkpass = True
-                except exception as e:
+                except Exception as e:
                     logger.error('Unable to create setting directory for ComicTagger. This WILL cause problems when tagging.')
                     ct_path = mylar.DATA_DIR
                     chkpass = True
@@ -1949,7 +1961,7 @@ class Config(object):
         if self.PROVIDER_ORDER is not None:
             try:
                 PRO_ORDER = list(zip(*[iter(self.PROVIDER_ORDER.split(', '))]*2))
-            except:
+            except Exception:
                 PO = []
                 for k, v in self.PROVIDER_ORDER.items():
                     PO.append(k)
@@ -2059,7 +2071,7 @@ class Config(object):
                         ib = str(i).replace("\"", "").strip()
                     else:
                         ib = i
-                except:
+                except Exception:
                     ib = i
                 flattened.append(str(ib))
         return flattened

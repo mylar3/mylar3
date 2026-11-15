@@ -16,7 +16,7 @@
 import os
 import glob, urllib.request, urllib.parse, urllib.error, urllib.request, urllib.error, urllib.parse
 
-import simplejson as simplejson
+import json as simplejson
 
 import mylar
 from mylar import db, helpers, logger
@@ -100,7 +100,7 @@ class Cache(object):
         else:
             return False
 
-    def get_artwork_from_cache(self, ComicID=None, imageURL=None):
+    def get_artwork_from_cache(self, ComicID=None, imageURL=None, IssueID=None):
         '''
         Pass a comicvine id to this function (either ComicID or IssueID)
         '''
@@ -140,7 +140,7 @@ class Cache(object):
                 for artwork_file in self.artwork_files:
                     try:
                         os.remove(artwork_file)
-                    except:
+                    except Exception:
                         logger.error('Error deleting file from the cache: ' + artwork_file)
 
                 ext = os.path.splitext(image_url)[1]

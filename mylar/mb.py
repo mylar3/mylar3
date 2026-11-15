@@ -78,7 +78,7 @@ def pullsearch(comicapi, comicquery, offset, search_type):
     payload = None
 
     try:
-        r = requests.get(PULLURL, params=payload, verify=mylar.CONFIG.CV_VERIFY, headers=mylar.CV_HEADERS)
+        r = requests.get(PULLURL, params=payload, verify=mylar.CONFIG.CV_VERIFY, headers=mylar.CV_HEADERS, timeout=(30, 90))
     except Exception as e:
         logger.warn('Error fetching data from ComicVine: %s' % e)
         return
@@ -203,7 +203,7 @@ def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=
                                     xmlTag = result.getElementsByTagName('name')[n].firstChild.wholeText
                                     xmlTag = xmlTag.strip()
                                     logger.fdebug('name: ' + xmlTag)
-                                except:
+                                except Exception:
                                     logger.error('There was a problem retrieving the given data from ComicVine. Ensure that www.comicvine.com is accessible.')
                                     return
 
@@ -212,7 +212,7 @@ def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=
                                 xmlpub = result.getElementsByTagName('name')[n].firstChild.wholeText
 
                             n+=1
-                    except:
+                    except Exception:
                         logger.warn('error retrieving story arc search results.')
                         return
 
@@ -225,7 +225,7 @@ def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=
                         if result.getElementsByTagName('site_detail_url')[s].parentNode.nodeName == 'story_arc':
                             try:
                                 xmlurl = result.getElementsByTagName('site_detail_url')[s].firstChild.wholeText
-                            except:
+                            except Exception:
                                 logger.error('There was a problem retrieving the given data from ComicVine. Ensure that www.comicvine.com is accessible.')
                                 return
                         s+=1
@@ -262,17 +262,17 @@ def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=
                     else:
                         comiclist.append({
                                 'name':                 xmlTag,
-                                'comicyear':            arcyear,
+                                'comicyear':            None,
                                 'comicid':              xmlid,
                                 'url':                  xmlurl,
-                                'issues':               issuecount,
-                                'comicimage':           xmlimage,
-                                'comicthumb':           xmlthumb,
+                                'issues':               0,
+                                'comicimage':           None,
+                                'comicthumb':           None,
                                 'publisher':            xmlpub,
-                                'description':          xmldesc,
-                                'deck':                 xmldeck,
+                                'description':          None,
+                                'deck':                 None,
                                 'arclist':              arclist,
-                                'haveit':               haveit
+                                'haveit':               'No'
                                 })
 
                         logger.fdebug('IssueID\'s that are a part of ' + xmlTag + ' : ' + str(arclist))
@@ -301,7 +301,7 @@ def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=
                             if all([xmllast is not None, xmlfirst is not None]):
                                 break
                             i+=1
-                    except:
+                    except Exception:
                         xmlfirst = '1'
 
                     if all([xmlfirst == xmllast, xmlfirst.isdigit(), xmlcnt == '0']):
@@ -408,13 +408,13 @@ def findComic(name, mode, issue, limityear=None, search_type=None, annual_check=
                             try:
                                 xmldesc = result.getElementsByTagName('description')[0].firstChild.wholeText
                                 #xmldesc = cv.drophtml(xmldesc)
-                            except:
+                            except Exception:
                                 xmldesc = "None"
 
                             #this is needed to display brief synopsis for each series on search results page.
                             try:
                                 xmldeck = result.getElementsByTagName('deck')[0].firstChild.wholeText
-                            except:
+                            except Exception:
                                 xmldeck = "None"
 
                             givb = cv.get_imprint_volume_and_booktype(True, xmlYr, xmlpub, xml_firstissueid, xmldesc, xmldeck, annual_check)
@@ -553,15 +553,15 @@ def storyarcinfo(xmlid):
     payload = None
 
     try:
-        r = requests.get(ARCPULL_URL, params=payload, verify=mylar.CONFIG.CV_VERIFY, headers=mylar.CV_HEADERS)
+        r = requests.get(ARCPULL_URL, params=payload, verify=mylar.CONFIG.CV_VERIFY, headers=mylar.CV_HEADERS, timeout=(30, 90))
     except Exception as e:
         logger.warn('While parsing data from ComicVine, got exception: %s' % e)
         return
 
     try:
         arcdom = parseString(r.content)
-    except ExpatError:
-        if '<title>Abnormal Traffic Detected' in r.content:
+    except ExpatError as e:
+        if '<title>Abnormal Traffic Detected' in r.text:
             logger.error('ComicVine has banned this server\'s IP address because it exceeded the API rate limit.')
         else:
             logger.warn('While parsing data from ComicVine, got exception: %s for data: %s' % (e, r.content))
@@ -591,7 +591,7 @@ def storyarcinfo(xmlid):
 
             isc+=1
 
-    except:
+    except Exception:
         logger.fdebug('unable to retrive issue count - nullifying value.')
         issuecount = 0
 
@@ -612,40 +612,40 @@ def storyarcinfo(xmlid):
             firstdom = cv.pulldetails(comicid=None, rtype='firstissue', issueid=firstid)
             logger.fdebug('success')
             arcyear = cv.Getissue(firstid,firstdom,'firstissue')
-    except:
+    except Exception:
         logger.fdebug('Unable to retrieve first issue details. Not caclulating at this time.')
 
     try:
         xmlimage = arcdom.getElementsByTagName('super_url')[0].firstChild.wholeText
-    except:
+    except Exception:
         xmlimage = "cache/blankcover.jpg"
 
     try:
-        xmlimage = result.getElementsByTagName('super_url')[0].firstChild.wholeText
+        xmlimage = arcdom.getElementsByTagName('super_url')[0].firstChild.wholeText
     except Exception:
         try:
-            xmlimage = result.getElementsByTagName('small_url')[0].firstChild.wholeText
+            xmlimage = arcdom.getElementsByTagName('small_url')[0].firstChild.wholeText
         except Exception:
             xmlimage = "cache/blankcover.jpg"
 
     try:
-        xmlthumb = result.getElementsByTagName('thumb_url')[0].firstChild.wholeText
+        xmlthumb = arcdom.getElementsByTagName('thumb_url')[0].firstChild.wholeText
     except Exception:
         xmlthumb = "cache/blankcover.jpg"
 
     try:
         xmldesc = arcdom.getElementsByTagName('desc')[0].firstChild.wholeText
-    except:
+    except Exception:
         xmldesc = "None"
 
     try:
         xmlpub = arcdom.getElementsByTagName('publisher')[0].firstChild.wholeText
-    except:
+    except Exception:
         xmlpub = "None"
 
     try:
         xmldeck = arcdom.getElementsByTagName('deck')[0].firstChild.wholeText
-    except:
+    except Exception:
         xmldeck = "None"
 
     if xmlid in comicLibrary:

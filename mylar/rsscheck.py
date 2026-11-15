@@ -17,7 +17,7 @@ import os, sys
 import re
 import feedparser
 import requests
-import cfscrape
+from mylar import cfcompat as cfscrape
 import urllib.parse
 from . import ftpsshup
 from datetime import datetime, timedelta
@@ -308,7 +308,7 @@ def torrents(pickfeed=None, seriesname=None, issue=None, feedinfo=None):
                         #    pdate+=timedelta(hours=int(dt[20:22]), minutes=int(dt[23:]))
                         #elif dt[19]=='-':
                         #    pdate-=timedelta(hours=int(dt[20:22]), minutes=int(dt[23:]))
-                    except:
+                    except Exception:
                         pdate = feedme.entries[i].updated
 
                     feeddata.append({
@@ -339,7 +339,7 @@ def torrents(pickfeed=None, seriesname=None, issue=None, feedinfo=None):
 
                     try:
                         justdigits = feedme.entries[i].torrent_contentlength
-                    except:
+                    except Exception:
                         justdigits = '0'
 
                     seeddigits = 0
@@ -479,7 +479,7 @@ def nzbs(provider=None, forcerss=False):
         headers = {'User-Agent':      str(mylar.USER_AGENT)}
 
         try:
-            r = requests.get(url, params=payload, verify=verify, headers=headers)
+            r = requests.get(url, params=payload, verify=verify, headers=headers, timeout=(30, 90))
         except Exception as e:
             logger.warn('Error fetching RSS Feed Data from %s: %s' % (site, e))
             return False
@@ -1066,7 +1066,7 @@ def nzbdbsearch(seriesname, issue, comicid=None, nzbprov=None, searchYear=None, 
             else:
                 chkthealt = seriesname_alt.split('##')
                 if chkthealt == 0:
-                    AS_Alternate = AlternateSearch
+                    AS_Alternate = seriesname_alt
                 for calt in chkthealt:
                     AS_Alternate = re.sub('##', '', calt)
                     AS_Alternate = '%' + AS_Alternate + "%"
@@ -1306,6 +1306,7 @@ def torsend2client(seriesname, issue, seriesyear, linkit, site, pubhash=None):
                 from requests.packages.urllib3.exceptions import InsecureRequestWarning
                 requests.packages.urllib3.disable_warnings()
                 try:
+                    import urllib3
                     from urllib3.exceptions import InsecureRequestWarning
                     urllib3.disable_warnings()
                 except ImportError:
@@ -1742,7 +1743,7 @@ def dcpp_parse_hub_message(message):
         # Convert timestamp to proper date format
         try:
             msg_date = datetime.fromtimestamp(timestamp).strftime('%a, %d %b %Y %H:%M:%S GMT')
-        except:
+        except Exception:
             msg_date = datetime.now().strftime('%a, %d %b %Y %H:%M:%S GMT')
 
         # Check if message contains comic file extensions

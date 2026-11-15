@@ -701,17 +701,35 @@ class Mega:
             file_name = dest_filename
         else:
             file_name = attribs['n']
+        # never let a remote name escape the destination folder
+        file_name = os.path.basename(str(file_name).replace('\\', '/'))
 
-        input_file = requests.get(file_url, stream=True).raw
+        # a read timeout stops a stalled transfer hanging the caller forever
+        input_file = requests.get(file_url, stream=True, timeout=(30, 120)).raw
 
+        temp_dir = dest_path or None
         if dest_path is None:
             dest_path = ''
         else:
             dest_path += '/'
 
-        with tempfile.NamedTemporaryFile(mode='w+b',
-                                         prefix='megapy_',
-                                         delete=False) as temp_output_file:
+        # keep the temp file beside the destination (the system temp dir is often small, eg. in docker)
+        # and make sure it is removed if anything goes wrong
+        temp_output_file = tempfile.NamedTemporaryFile(mode='w+b', prefix='megapy_', delete=False, dir=temp_dir)
+        try:
+            return self._write_download(temp_output_file, input_file, file_size, file_name, dest_path, k, iv, meta_mac,
+                                        progress_hook, progress_args)
+        except BaseException:
+            temp_output_file.close()
+            try:
+                os.remove(temp_output_file.name)
+            except OSError:
+                pass
+            raise
+
+    def _write_download(self, temp_output_file, input_file, file_size, file_name, dest_path, k, iv, meta_mac,
+                        progress_hook, progress_args):
+        with temp_output_file:
             k_str = a32_to_str(k)
             counter = Counter.new(128,
                                   initial_value=((iv[0] << 32) + iv[1]) << 64)
@@ -724,6 +742,11 @@ class Mega:
 
             for chunk_start, chunk_size in get_chunks(file_size):
                 chunk = input_file.read(chunk_size)
+                while len(chunk) < chunk_size:
+                    more = input_file.read(chunk_size - len(chunk))
+                    if not more:
+                        raise RequestError('Download interrupted - received %s of %s bytes for a chunk' % (len(chunk), chunk_size))
+                    chunk += more
                 chunk = aes.decrypt(chunk)
                 temp_output_file.write(chunk)
 

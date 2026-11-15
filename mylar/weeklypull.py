@@ -37,7 +37,8 @@ def pullit(forcecheck=None, weeknumber=None, year=None):
     myDB = db.DBConnection()
     if weeknumber is None:
         popit = myDB.select("SELECT count(*) FROM sqlite_master WHERE name='weekly' and type='table'")
-        if popit:
+        # count(*) always returns one row - the table exists only if that count is non-zero
+        if popit and popit[0][0]:
             try:
                 pull_date = myDB.selectone("SELECT SHIPDATE from weekly").fetchone()
                 logger.info("Weekly pull list present - checking if it's up-to-date..")
@@ -46,8 +47,12 @@ def pullit(forcecheck=None, weeknumber=None, year=None):
                 else:
                     pulldate = pull_date['SHIPDATE']
             except (sqlite3.OperationalError, TypeError) as msg:
+                if isinstance(msg, sqlite3.OperationalError) and 'locked' in str(msg).lower():
+                    # a busy database is not a broken table - dropping it would throw away every stored week
+                    logger.warn('[PULL-LIST] Database is busy - skipping this pull-list update; it will be retried at the next run.')
+                    return {'status': 'failure'}
                 logger.info("Error Retrieving weekly pull list - attempting to adjust")
-                myDB.action("DROP TABLE weekly")
+                myDB.action("DROP TABLE IF EXISTS weekly")
                 myDB.action("CREATE TABLE IF NOT EXISTS weekly (SHIPDATE TEXT, PUBLISHER TEXT, ISSUE TEXT, COMIC VARCHAR(150), EXTRA TEXT, STATUS TEXT, ComicID TEXT, IssueID TEXT, CV_Last_Update TEXT, DynamicName TEXT, weeknumber TEXT, year TEXT, volume TEXT, seriesyear TEXT, annuallink TEXT, format TEXT, rowid INTEGER PRIMARY KEY)")
                 pulldate = '00000000'
                 logger.fdebug("Table re-created, trying to populate")
@@ -110,6 +115,9 @@ def pullit(forcecheck=None, weeknumber=None, year=None):
                 return {'status': 'failure'}
             else:
                 logger.warn('[PULL-LIST] Unable to retrieve weekly pull-list. Pull list for week %s, %s may be stale.' % (weeknumber_mod, year_mod))
+                if x == 1:
+                    # this was only the catch-up of the previous week - still load the current one
+                    continue
                 return {'status': 'failure'}
                 #mylar.PULLBYFILE = pull_the_file(newrl)
                 #break
@@ -328,13 +336,13 @@ def pullit(forcecheck=None, weeknumber=None, year=None):
                         #get remainder
                         try:
                             comicrm = issname[comicend +2]
-                        except:
+                        except Exception:
                             try:
                                 comicrm = issname[comicend +1]
-                            except:
+                            except Exception:
                                 try:
                                     comicrm = issname[comicend]
-                                except:
+                                except Exception:
                                     comicrm = '$'
                         if '$' in comicrm:
                             comicrm="None"
@@ -587,6 +595,7 @@ def pullitcheck(comic1off_name=None, comic1off_id=None, forcecheck=None, futurep
                             st_year = latestdate[:st_date]
                             year = '20' + st_year
                             latestdate = str(year) + '-' + str(st_remainder)
+                            latest_day = latestdate[8:] or '01'
                             #logger.fdebug('year set to: ' + latestdate)
                         else:
                             logger.fdebug("invalid date " + str(latestdate) + " appending 01 for day for continuation.")
@@ -845,7 +854,7 @@ def pullitcheck(comic1off_name=None, comic1off_id=None, forcecheck=None, futurep
                                     else:
                                         cstatus = None
                                         cstatusid = None
-                                except:
+                                except Exception:
                                     cstatusid = None
                                     cstatus = None
 
@@ -921,83 +930,95 @@ def new_pullcheck(weeknumber, pullyear, comic1off_name=None, comic1off_id=None, 
 
     if len(watchlist) > 0:
         for watch in watchlist:
-            listit = [pls for pls in pullist if str(pls) == str(watch['ComicID'])] 
-            #logger.info('listit: %s' % listit)
-            if 'Present' in watch['ComicPublished'] or (helpers.now()[:4] in watch['ComicPublished']) or watch['ForceContinuing'] == 1 or len(listit) >0:
-                # this gets buggered up when series are named the same, and one ends in the current
-                # year, and the new series starts in the same year - ie. Avengers
-                # lets' grab the latest issue date and see how far it is from current
-                # anything > 45 days we'll assume it's a false match ;)
-                #logger.fdebug('[PRESENT] ComicName: %s [%s]' % (watch['ComicName'], watch['ComicID']))
-                latestdate = watch['LatestDate']
-                #logger.fdebug("latestdate:  " + str(latestdate))
-                if latestdate[8:] == '':
-                    if '-' in latestdate[:4] and not latestdate.startswith('20'):
-                    #pull-list f'd up the date by putting '15' instead of '2015' causing 500 server errors
-                        st_date = latestdate.find('-')
-                        st_remainder = latestdate[st_date+1:]
-                        st_year = latestdate[:st_date]
-                        year = '20' + st_year
-                        latestdate = str(year) + '-' + str(st_remainder)
-                        #logger.fdebug('year set to: ' + latestdate)
+            try:
+                listit = [pls for pls in pullist if str(pls) == str(watch['ComicID'])] 
+                #logger.info('listit: %s' % listit)
+                published = watch['ComicPublished'] or ''
+                if 'Present' in published or (helpers.now()[:4] in published) or watch['ForceContinuing'] == 1 or len(listit) >0:
+                    # this gets buggered up when series are named the same, and one ends in the current
+                    # year, and the new series starts in the same year - ie. Avengers
+                    # lets' grab the latest issue date and see how far it is from current
+                    # anything > 45 days we'll assume it's a false match ;)
+                    #logger.fdebug('[PRESENT] ComicName: %s [%s]' % (watch['ComicName'], watch['ComicID']))
+                    latestdate = watch['LatestDate']
+                    if not latestdate:
+                        logger.fdebug('[WEEKLY-PULL] %s [%s] has no latest issue date yet - skipping until it has been refreshed.' % (watch['ComicName'], watch['ComicID']))
+                        continue
+                    #logger.fdebug("latestdate:  " + str(latestdate))
+                    if latestdate[8:] == '':
+                        if '-' in latestdate[:4] and not latestdate.startswith('20'):
+                        #pull-list f'd up the date by putting '15' instead of '2015' causing 500 server errors
+                            st_date = latestdate.find('-')
+                            st_remainder = latestdate[st_date+1:]
+                            st_year = latestdate[:st_date]
+                            year = '20' + st_year
+                            latestdate = str(year) + '-' + str(st_remainder)
+                            latest_day = latestdate[8:] or '01'
+                            #logger.fdebug('year set to: ' + latestdate)
+                        else:
+                            logger.fdebug("invalid date " + str(latestdate) + " appending 01 for day for continuation.")
+                            latest_day = '01'
                     else:
-                        logger.fdebug("invalid date " + str(latestdate) + " appending 01 for day for continuation.")
-                        latest_day = '01'
-                else:
-                    latest_day = latestdate[8:]
-                try:
-                    c_date = datetime.date(int(latestdate[:4]), int(latestdate[5:7]), int(latest_day))
-                except ValueError:
-                    logger.error('Invalid Latest Date returned for ' + watch['ComicName'] + '. Series needs to be refreshed so that is what I am going to do.')
-                    #refresh series here and then continue.
+                        latest_day = latestdate[8:]
+                    try:
+                        c_date = datetime.date(int(latestdate[:4]), int(latestdate[5:7]), int(latest_day))
+                    except ValueError:
+                        logger.error('Invalid Latest Date returned for ' + watch['ComicName'] + '. Series needs to be refreshed so that is what I am going to do.')
+                        #refresh series here and then continue.
+                        continue
 
-                n_date = datetime.date.today()
-                #logger.fdebug("c_date : " + str(c_date) + " ... n_date : " + str(n_date))
-                recentchk = (n_date - c_date).days
-                #logger.fdebug("recentchk: " + str(recentchk) + " days")
-                chklimit = helpers.checkthepub(watch['ComicID'])
-                #logger.fdebug("Check date limit set to : " + str(chklimit))
-                #logger.fdebug(" ----- ")
-                if recentchk < int(chklimit) or watch['ForceContinuing'] == 1 or len(listit) > 0:
-                    if watch['ForceContinuing'] == 1:
-                        logger.fdebug('Forcing Continuing Series enabled for %s [%s]' % (watch['ComicName'],watch['ComicID']))
-                    # let's not even bother with comics that are not in the Present.
-                    Altload = helpers.LoadAlternateSearchNames(watch['AlternateSearch'], watch['ComicID'])
-                    if Altload == 'no results' or Altload is None:
-                        altnames = None
+                    n_date = datetime.date.today()
+                    #logger.fdebug("c_date : " + str(c_date) + " ... n_date : " + str(n_date))
+                    recentchk = (n_date - c_date).days
+                    #logger.fdebug("recentchk: " + str(recentchk) + " days")
+                    chklimit = helpers.checkthepub(watch['ComicID'])
+                    #logger.fdebug("Check date limit set to : " + str(chklimit))
+                    #logger.fdebug(" ----- ")
+                    if recentchk < int(chklimit) or watch['ForceContinuing'] == 1 or len(listit) > 0:
+                        if watch['ForceContinuing'] == 1:
+                            logger.fdebug('Forcing Continuing Series enabled for %s [%s]' % (watch['ComicName'],watch['ComicID']))
+                        # let's not even bother with comics that are not in the Present.
+                        Altload = helpers.LoadAlternateSearchNames(watch['AlternateSearch'], watch['ComicID'])
+                        if Altload == 'no results' or Altload is None:
+                            altnames = None
+                        else:
+                            altnames = []
+                            for alt in Altload['AlternateName']:
+                                altnames.append(alt['AlternateName'])
+
+                        #pull in the annual IDs attached to the given series here for pinpoint accuracy.
+                        annualist = myDB.select('SELECT * FROM annuals WHERE ComicID=? AND NOT Deleted', [watch['ComicID']])
+                        annual_ids = []
+                        if annualist is None:
+                            pass
+                        else:
+                            for an in annualist:
+                                #logger.info('annuals for %s: %s' % (an['ReleaseComicName'], an['ReleaseComicID']))
+                                if not any([x for x in annual_ids if x['ComicID'] == an['ReleaseComicID']]):
+                                    annual_ids.append({'ComicID':    an['ReleaseComicID'],
+                                                       'ComicName':  an['ReleaseComicName']})
+
+                        annDyn = re.sub('2021 annual', '', (watch['DynamicName'] or '').lower()).strip()
+                        annDyn = re.sub('annual', '', annDyn.lower()).strip()
+                        weeklylist.append({'ComicName':       watch['ComicName'],
+                                           'SeriesYear':      watch['ComicYear'],
+                                           'ComicID':         watch['ComicID'],
+                                           'Pubdate':         watch['ComicPublished'],
+                                           'Booktype':        watch['BookType'],
+                                           'latestIssue':     watch['LatestIssue'],
+                                           'DynamicName':     watch['DynamicName'],
+                                           'LastUpdated':     watch['LastUpdated'],
+                                           'AnnDynamicName':  annDyn,
+                                           'AlternateNames':  altnames,
+                                           'AnnualIDs':       annual_ids})
                     else:
-                        altnames = []
-                        for alt in Altload['AlternateName']:
-                            altnames.append(alt['AlternateName'])
-
-                    #pull in the annual IDs attached to the given series here for pinpoint accuracy.
-                    annualist = myDB.select('SELECT * FROM annuals WHERE ComicID=? AND NOT Deleted', [watch['ComicID']])
-                    annual_ids = []
-                    if annualist is None:
+                        #logger.fdebug("Determined to not be a Continuing series at this time.")
                         pass
-                    else:
-                        for an in annualist:
-                            #logger.info('annuals for %s: %s' % (an['ReleaseComicName'], an['ReleaseComicID']))
-                            if not any([x for x in annual_ids if x['ComicID'] == an['ReleaseComicID']]):
-                                annual_ids.append({'ComicID':    an['ReleaseComicID'],
-                                                   'ComicName':  an['ReleaseComicName']})
-
-                    annDyn = re.sub('2021 annual', '', watch['DynamicName'].lower()).strip()
-                    annDyn = re.sub('annual', '', annDyn.lower()).strip()
-                    weeklylist.append({'ComicName':       watch['ComicName'],
-                                       'SeriesYear':      watch['ComicYear'],
-                                       'ComicID':         watch['ComicID'],
-                                       'Pubdate':         watch['ComicPublished'],
-                                       'Booktype':        watch['BookType'],
-                                       'latestIssue':     watch['LatestIssue'],
-                                       'DynamicName':     watch['DynamicName'],
-                                       'LastUpdated':     watch['LastUpdated'],
-                                       'AnnDynamicName':  annDyn,
-                                       'AlternateNames':  altnames,
-                                       'AnnualIDs':       annual_ids})
-                else:
-                    #logger.fdebug("Determined to not be a Continuing series at this time.")
-                    pass
+            except Exception as e:
+                # one series with incomplete data (eg. a failed add with no publish dates) must not stop
+                # the whole weekly check
+                logger.warn('[WEEKLY-PULL] Skipping %s [%s] - unable to check it against the pull-list: %s' % (watch.get('ComicName'), watch.get('ComicID'), e))
+                continue
 
     if len(weeklylist) >= 1:
         kp = []
@@ -1199,7 +1220,7 @@ def new_pullcheck(weeknumber, pullyear, comic1off_name=None, comic1off_id=None, 
                         else:
                             cstatus = None
                             cstatusid = None
-                    except:
+                    except Exception:
                         cstatusid = None
                         cstatus = None
 
@@ -1235,7 +1256,7 @@ def new_pullcheck(weeknumber, pullyear, comic1off_name=None, comic1off_id=None, 
                                 newValue['IssueID'] = cstatusid['IssueID']
                             else:
                                 cidissueid = None
-                        except:
+                        except Exception:
                             cidissueid = None
 
 
@@ -1393,17 +1414,11 @@ def mass_publishers(publishers, weeknumber, year):
         watchlist = myDB.select('SELECT * FROM weekly WHERE weeknumber=? and year=?', [weeknumber, year])
         mylar.CONFIG.MASS_PUBLISHERS = []
     else:
-        cnt = 0
-        pblist = 'AND (publisher="%s"' % publishers[cnt]
         for pb in publishers:
-             if cnt > 0:
-                pblist += ' OR publisher="%s"' % pb
              pub_listing.append(pb)
-             cnt += 1
-        pblist += ')'
         mylar.CONFIG.MASS_PUBLISHERS = json.loads(json.dumps(pub_listing))
-        query_line = 'SELECT * FROM WEEKLY WHERE weeknumber=%s AND year=%s %s' % (weeknumber, year, pblist)
-        watchlist = myDB.select(query_line)
+        query_line = 'SELECT * FROM WEEKLY WHERE weeknumber=? AND year=? AND publisher IN ({seq})'.format(seq=','.join(['?'] * len(pub_listing)))
+        watchlist = myDB.select(query_line, [weeknumber, year] + pub_listing)
 
     mylar.CONFIG.writeconfig(values={'mass_publishers': json.dumps(mylar.CONFIG.MASS_PUBLISHERS), 'auto_mass_add': mylar.CONFIG.AUTO_MASS_ADD})
 
@@ -1429,7 +1444,7 @@ def check(fname, txt):
     try:
         with open(fname) as dataf:
             return any(txt in line for line in dataf)
-    except:
+    except Exception:
         return None
 
 def loaditup(comicname, comicid, issue, chktype):
@@ -1551,7 +1566,7 @@ def weekly_check(comicid, issuenum, file=None, path=None, module=None, issueid=N
     if mylar.CONFIG.WEEKFOLDER:
         weekly_singlecopy(comicid, issuenum, file, path, weekinfo)
     if mylar.CONFIG.SEND2READ:
-        send2read(comicid, issueid, issuenum)
+        send2read(comicid, issueid, issuenum, pulldate=chkit['SHIPDATE'], file=file)
     return
 
 def weekly_singlecopy(comicid, issuenum, file, path, weekinfo):
@@ -1580,12 +1595,13 @@ def weekly_singlecopy(comicid, issuenum, file, path, weekinfo):
     logger.info(module + ' Successfully copied to ' + desfile.strip())
     return
 
-def send2read(comicid, issueid, issuenum):
+def send2read(comicid, issueid, issuenum, pulldate=None, file=None):
 
     module = '[READLIST]'
     if mylar.CONFIG.SEND2READ:
         logger.info(module + " Send to Reading List enabled for new pulls. Adding to your readlist in the status of 'Added'")
         if issueid is None:
+            myDB = db.DBConnection()
             int_issuenum = helpers.issue_number_parser(issuenum).asInt
             chkthis = myDB.selectone('SELECT * FROM issues WHERE ComicID=? AND Int_IssueNumber=?', [comicid, int_issuenum]).fetchone()
             annchk = myDB.selectone('SELECT * FROM annuals WHERE ComicID=? AND Int_IssueNumber=? AND NOT Deleted', [comicid, int_issuenum]).fetchone()
@@ -1608,7 +1624,7 @@ def send2read(comicid, issueid, issuenum):
                 elif int(pullcomp) == int(anncomp) and int(pullcomp) != int(isscomp):
                     issueid = annchk['IssueID']
                 else:
-                    if 'annual' in file.lower():
+                    if file is not None and 'annual' in file.lower():
                         issueid = annchk['IssueID']
                     else:
                         logger.info(module + ' Unsure as to the exact issue this is. Not adding to the Reading list at this time.')
@@ -1655,126 +1671,134 @@ def future_check():
             search_results = []
 
             for ser in cflist:
-                matched = False
-                theissdate = ser['IssueDate'][-4:]
-                if not theissdate.startswith('20'):
-                    theissdate = ser['IssueDate'][:4]
-                logger.info('looking for new data for ' + ser['ComicName'] + '[#' + str(ser['IssueNumber']) + '] (' + str(theissdate) + ')')
-                searchresults = mb.findComic(ser['ComicName'], mode='pullseries', issue=ser['IssueNumber'], limityear=theissdate)
-                if len(searchresults) > 0:
-                    if len(searchresults) > 1:
-                        logger.info('More than one result returned - this may have to be a manual add, but I\'m going to try to figure it out myself first.')
-                    matches = []
-                    logger.fdebug('Publisher of series to be added: ' + str(ser['Publisher']))
-                    for sr in searchresults:
-                        logger.fdebug('Comparing ' + sr['name'] + ' - to - ' + ser['ComicName'])
-                        tmpsername = re.sub(r'[\'\*\^\%\$\#\@\!\/\,\.\:\(\)]', '', ser['ComicName']).strip()
-                        tmpsrname = re.sub(r'[\'\*\^\%\$\#\@\!\/\,\.\:\(\)]', '', sr['name']).strip()
-                        tmpsername = re.sub(r'\-', '', tmpsername)
-                        if tmpsername.lower().startswith('the '):
-                            tmpsername = re.sub('the ', '', tmpsername.lower()).strip()
+                try:
+                    matched = False
+                    theissdate = ser['IssueDate'][-4:]
+                    if not theissdate.startswith('20'):
+                        theissdate = ser['IssueDate'][:4]
+                    logger.info('looking for new data for ' + ser['ComicName'] + '[#' + str(ser['IssueNumber']) + '] (' + str(theissdate) + ')')
+                    searchresults = mb.findComic(ser['ComicName'], mode='pullseries', issue=ser['IssueNumber'], limityear=theissdate)
+                    if not isinstance(searchresults, list):
+                        logger.info('[FUTURE-CHECK] No usable ComicVine results for %s right now - will try again next time.' % ser['ComicName'])
+                        continue
+                    if len(searchresults) > 0:
+                        if len(searchresults) > 1:
+                            logger.info('More than one result returned - this may have to be a manual add, but I\'m going to try to figure it out myself first.')
+                        matches = []
+                        logger.fdebug('Publisher of series to be added: ' + str(ser['Publisher']))
+                        for sr in searchresults:
+                            logger.fdebug('Comparing ' + sr['name'] + ' - to - ' + ser['ComicName'])
+                            tmpsername = re.sub(r'[\'\*\^\%\$\#\@\!\/\,\.\:\(\)]', '', ser['ComicName']).strip()
+                            tmpsrname = re.sub(r'[\'\*\^\%\$\#\@\!\/\,\.\:\(\)]', '', sr['name']).strip()
+                            tmpsername = re.sub(r'\-', '', tmpsername)
+                            if tmpsername.lower().startswith('the '):
+                                tmpsername = re.sub('the ', '', tmpsername.lower()).strip()
+                            else:
+                                tmpsername = re.sub(' the ', '', tmpsername.lower()).strip()
+                            tmpsrname = re.sub(r'\-', '', tmpsrname)
+                            if tmpsrname.lower().startswith('the '):
+                                tmpsrname = re.sub('the ', '', tmpsrname.lower()).strip()
+                            else:
+                                tmpsrname = re.sub(' the ', '', tmpsrname.lower()).strip()
+
+                            tmpsername = re.sub(' and ', '', tmpsername.lower()).strip()
+                            tmpsername = re.sub(' & ', '', tmpsername.lower()).strip()
+                            tmpsrname = re.sub(' and ', '', tmpsrname.lower()).strip()
+                            tmpsrname = re.sub(' & ', '', tmpsrname.lower()).strip()
+
+                            #append the cleaned-up name to get searched later against if necessary.
+                            search_results.append({'name':    tmpsrname,
+                                                   'comicid':  sr['comicid']})
+
+                            tmpsername = re.sub(r'\s', '', tmpsername).strip()
+                            tmpsrname = re.sub(r'\s', '', tmpsrname).strip()
+
+                            logger.fdebug('Comparing modified names: ' + tmpsrname + ' - to - ' + tmpsername)
+                            if tmpsername.lower() == tmpsrname.lower():
+                                logger.fdebug('Name matched successful: ' + sr['name'])
+                                if str(sr['comicyear']) == str(theissdate):
+                                    logger.fdebug('Matched to : ' + str(theissdate))
+                                    matches.append(sr)
+
+                        if len(matches) == 1:
+                            logger.info('Narrowed down to one series as a direct match: ' + matches[0]['name'] + '[' + str(matches[0]['comicid']) + ']')
+                            cid = matches[0]['comicid']
+                            matched = True
                         else:
-                            tmpsername = re.sub(' the ', '', tmpsername.lower()).strip()
-                        tmpsrname = re.sub(r'\-', '', tmpsrname)
-                        if tmpsrname.lower().startswith('the '):
-                            tmpsrname = re.sub('the ', '', tmpsrname.lower()).strip()
-                        else:
-                            tmpsrname = re.sub(' the ', '', tmpsrname.lower()).strip()
+                            logger.info('Unable to determine a successful match at this time (this is still a WIP so it will eventually work). Not going to attempt auto-adding at this time.')
+                            catch_words = ('the', 'and', '&', 'to')
+                            for pos_match in search_results:
+                                logger.info(pos_match)
+                                length_match = len(pos_match['name']) / len(ser['ComicName'])
+                                logger.fdebug('length match differential set for an allowance of 20%')
+                                logger.fdebug('actual differential in length between result and series title: ' + str((length_match * 100)-100) + '%')
+                                if ((length_match * 100)-100) > 20:
+                                    logger.fdebug('there are too many extra words to consider this as match for the given title. Ignoring this result.')
+                                    continue
+                                new_match = pos_match['name'].lower()
+                                split_series = ser['ComicName'].lower().split()
+                                for cw in catch_words:
+                                    for x in new_match.split():
+                                        #logger.fdebug('comparing x: ' + str(x) + ' to cw: ' + str(cw))
+                                        if x == cw:
+                                            new_match = re.sub(x, '', new_match)
 
-                        tmpsername = re.sub(' and ', '', tmpsername.lower()).strip()
-                        tmpsername = re.sub(' & ', '', tmpsername.lower()).strip()
-                        tmpsrname = re.sub(' and ', '', tmpsrname.lower()).strip()
-                        tmpsrname = re.sub(' & ', '', tmpsrname.lower()).strip()
-
-                        #append the cleaned-up name to get searched later against if necessary.
-                        search_results.append({'name':    tmpsrname,
-                                               'comicid':  sr['comicid']})
-
-                        tmpsername = re.sub(r'\s', '', tmpsername).strip()
-                        tmpsrname = re.sub(r'\s', '', tmpsrname).strip()
-
-                        logger.fdebug('Comparing modified names: ' + tmpsrname + ' - to - ' + tmpsername)
-                        if tmpsername.lower() == tmpsrname.lower():
-                            logger.fdebug('Name matched successful: ' + sr['name'])
-                            if str(sr['comicyear']) == str(theissdate):
-                                logger.fdebug('Matched to : ' + str(theissdate))
-                                matches.append(sr)
-
-                    if len(matches) == 1:
-                        logger.info('Narrowed down to one series as a direct match: ' + matches[0]['name'] + '[' + str(matches[0]['comicid']) + ']')
-                        cid = matches[0]['comicid']
-                        matched = True
-                    else:
-                        logger.info('Unable to determine a successful match at this time (this is still a WIP so it will eventually work). Not going to attempt auto-adding at this time.')
-                        catch_words = ('the', 'and', '&', 'to')
-                        for pos_match in search_results:
-                            logger.info(pos_match)
-                            length_match = len(pos_match['name']) / len(ser['ComicName'])
-                            logger.fdebug('length match differential set for an allowance of 20%')
-                            logger.fdebug('actual differential in length between result and series title: ' + str((length_match * 100)-100) + '%')
-                            if ((length_match * 100)-100) > 20:
-                                logger.fdebug('there are too many extra words to consider this as match for the given title. Ignoring this result.')
-                                continue
-                            new_match = pos_match['name'].lower()
-                            split_series = ser['ComicName'].lower().split()
-                            for cw in catch_words:
-                                for x in new_match.split():
-                                    #logger.fdebug('comparing x: ' + str(x) + ' to cw: ' + str(cw))
-                                    if x == cw:
-                                        new_match = re.sub(x, '', new_match)
-
-                            split_match = new_match.split()
-                            word_match = 0
-                            i = 0
-                            for ss in split_series:
-                                try:
-                                    matchword = split_match[i].lower()
-                                except:
-                                    break
-
-                                if any([x == matchword for x in catch_words]):
-                                    #logger.fdebug('[MW] common word detected of : ' + matchword)
-                                    word_match+=.5
-                                elif any([cw == ss for cw in catch_words]):
-                                    #logger.fdebug('[CW] common word detected of : ' + matchword)
-                                    word_match+=.5
-                                else:
+                                split_match = new_match.split()
+                                word_match = 0
+                                i = 0
+                                for ss in split_series:
                                     try:
-                                        #will return word position in string.
-                                        #logger.fdebug('word match to position found in both strings at position : ' + str(split_match.index(ss)))
-                                        if split_match.index(ss) == split_series.index(ss):
-                                            word_match+=1
-                                    except ValueError:
+                                        matchword = split_match[i].lower()
+                                    except Exception:
                                         break
-                                i+=1
-                            logger.fdebug('word match score of : ' + str(word_match) + ' / ' + str(len(split_series)))
-                            if word_match == len(split_series) or (word_match / len(split_series)) > 80:
-                                 logger.fdebug('[' + pos_match['name'] + '] considered a match - word matching percentage is greater than 80%. Attempting to auto-add series into watchlist.')
-                                 cid = pos_match['comicid']
-                                 matched = True
 
-                if matched:
-                    #we should probably load all additional issues for the series on the futureupcoming list that are marked as Wanted and then
-                    #throw them to the importer as a tuple, and once imported the import can run the additional search against them.
-                    #now we scan for additional issues of the same series on the upcoming list and mark them accordingly.
-                    chkthewanted = []
-                    chkwant = myDB.select("SELECT * FROM futureupcoming WHERE ComicName=? AND IssueNumber != '1' AND Status='Wanted'", [ser['ComicName']])
-                    if chkwant is None:
-                        logger.info('No extra issues to mark at this time for ' + ser['ComicName'])
+                                    if any([x == matchword for x in catch_words]):
+                                        #logger.fdebug('[MW] common word detected of : ' + matchword)
+                                        word_match+=.5
+                                    elif any([cw == ss for cw in catch_words]):
+                                        #logger.fdebug('[CW] common word detected of : ' + matchword)
+                                        word_match+=.5
+                                    else:
+                                        try:
+                                            #will return word position in string.
+                                            #logger.fdebug('word match to position found in both strings at position : ' + str(split_match.index(ss)))
+                                            if split_match.index(ss) == split_series.index(ss):
+                                                word_match+=1
+                                        except ValueError:
+                                            break
+                                    i+=1
+                                logger.fdebug('word match score of : ' + str(word_match) + ' / ' + str(len(split_series)))
+                                if word_match == len(split_series) or (word_match / len(split_series)) > 80:
+                                     logger.fdebug('[' + pos_match['name'] + '] considered a match - word matching percentage is greater than 80%. Attempting to auto-add series into watchlist.')
+                                     cid = pos_match['comicid']
+                                     matched = True
+
+                    if matched:
+                        #we should probably load all additional issues for the series on the futureupcoming list that are marked as Wanted and then
+                        #throw them to the importer as a tuple, and once imported the import can run the additional search against them.
+                        #now we scan for additional issues of the same series on the upcoming list and mark them accordingly.
+                        chkthewanted = []
+                        chkwant = myDB.select("SELECT * FROM futureupcoming WHERE ComicName=? AND IssueNumber != '1' AND Status='Wanted'", [ser['ComicName']])
+                        if chkwant is None:
+                            logger.info('No extra issues to mark at this time for ' + ser['ComicName'])
+                        else:
+                            for chk in chkwant:
+                                chkthewanted.append({"ComicName":   chk['ComicName'],
+                                                     "IssueDate":   chk['IssueDate'],
+                                                     "IssueNumber": chk['IssueNumber'],   #this should be all #1's as the sql above limits the hits.
+                                                     "Publisher":   chk['Publisher'],
+                                                     "Status":      chk['Status']})
+
+                            logger.info('Marking ' + str(len(chkthewanted)) + ' additional issues as Wanted from ' + ser['ComicName'] + ' series as requested.')
+
+                        future_check_add(cid, ser, chkthewanted, theissdate)
+
                     else:
-                        for chk in chkwant:
-                            chkthewanted.append({"ComicName":   chk['ComicName'],
-                                                 "IssueDate":   chk['IssueDate'],
-                                                 "IssueNumber": chk['IssueNumber'],   #this should be all #1's as the sql above limits the hits.
-                                                 "Publisher":   chk['Publisher'],
-                                                 "Status":      chk['Status']})
-
-                        logger.info('Marking ' + str(len(chkthewanted)) + ' additional issues as Wanted from ' + ser['ComicName'] + ' series as requested.')
-
-                    future_check_add(cid, ser, chkthewanted, theissdate)
-
-                else:
-                    logger.info('No series information available as of yet for ' + ser['ComicName'] + '[#' + str(ser['IssueNumber']) + '] (' + str(theissdate) + ')')
+                        logger.info('No series information available as of yet for ' + ser['ComicName'] + '[#' + str(ser['IssueNumber']) + '] (' + str(theissdate) + ')')
+                        continue
+                except Exception as e:
+                    # one future series that can't be looked up must not stop the others being checked
+                    logger.warn('[FUTURE-CHECK] Unable to check %s for new series data: %s' % (ser.get('ComicName'), e))
                     continue
 
             logger.info('Finished attempting to auto-add new series.')

@@ -774,7 +774,7 @@ def annualCheck(gcomicid, comicid, comicname, comicyear):
         if CleanResultName == CleanComicName or CleanResultName[3:] == CleanComicName:
         #if resultName[n].lower() == helpers.cleanName(str(ComicName)).lower():
             #print ("n:" + str(n) + "...matched by name to Mylar!")
-            if resultYear[n] == ComicYear or resultYear[n] == str(int(ComicYear) +1):
+            if resultYear[n] == comicyear or resultYear[n] == str(int(comicyear) +1):
                 print(("n:" + str(n) + "...matched by year to Mylar!"))
                 print(("Year: " + str(resultYear[n])))
                 TotalIssues = resultIssues[n]
