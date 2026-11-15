@@ -87,11 +87,43 @@ def drop_main_if_alternatives(tmp_links, tmp_sites, site_position):
     return drop_sites_if_alternatives(tmp_links, tmp_sites, site_position, is_main_site, 'MAIN-SERVER')
 
 
+# fallback link choice per DDL_PRIORITY_ORDER entry, best first
+FALLBACK_SITES = {
+    'mega': ('SD-Digital:mega', 'normal:mega', 'normal:mega link'),
+    'pixeldrain': ('SD-Digital:pixeldrain', 'normal:pixeldrain'),
+    'mediafire': ('SD-Digital:mediafire', 'normal:mediafire'),
+    'main': ('SD-Digital:download now', 'SD-Digital:mirror download', 'normal:download now', 'normal:mirror download'),
+}
+HOST_MATCH = {
+    'mega': lambda s: 'mega' in s,
+    'pixeldrain': lambda s: 'pixel' in s,
+    'mediafire': lambda s: 'mediafire' in s,
+    'main': is_main_site,
+}
+
+
+def first_site(site_position, keys, host_match):
+    """First of keys present on the page, else any site of that host, else None."""
+    for key in keys:
+        if key in site_position:
+            return key
+    return next((s for s in site_position if host_match(s)), None)
+
+
 def is_gc_url(url):
     """True for links on the GetComics site itself (which sits behind Cloudflare)."""
     host = (urllib.parse.urlsplit(url or '').hostname or '').lower()
     gc_host = (urllib.parse.urlsplit(mylar.GC_URL).hostname or '').lower()
     return bool(host) and any(host == h or host.endswith('.' + h) for h in (gc_host, 'getcomics.org', 'getcomics.info'))
+
+
+def flaresolverr_endpoint(url=None):
+    """FlareSolverr's API address. Its API lives at /v1 - a bare http://host:port (as people often
+    enter it) only answers 405, so add /v1 when no path was given."""
+    url = (url if url is not None else mylar.CONFIG.FLARESOLVERR_URL or '').strip()
+    if url and urllib.parse.urlsplit(url).path in ('', '/'):
+        url = url.rstrip('/') + '/v1'
+    return url
 
 
 def is_gc_file_host(url):
@@ -137,8 +169,9 @@ def cf_challenged(response):
 
 
 class DDLError(Exception):
-    def __init__(self, message, rate_limited=False, retryable=False, challenged=False, retry_after=None):
+    def __init__(self, message, rate_limited=False, retryable=False, challenged=False, retry_after=None, url=None):
         super().__init__(message)
+        self.url = url  # where it happened (after redirects)
         self.rate_limited = rate_limited
         self.retryable = retryable
         self.challenged = challenged
@@ -182,11 +215,12 @@ class GC(object):
         if main_url is None:
             if mylar.CONFIG.ENABLE_FLARESOLVERR:
                 # (ie. http://192.168.2.2:8191/v1 )
-                main_url = mylar.CONFIG.FLARESOLVERR_URL
+                main_url = flaresolverr_endpoint()
             else:
                 main_url = mylar.GC_URL
         else:
             flare_test = True
+            main_url = flaresolverr_endpoint(main_url)
 
         test_success = False
         if not os.path.exists(self.session_path):
@@ -301,7 +335,7 @@ class GC(object):
         root = '%s://%s/' % (parts.scheme or 'https', parts.netloc)
         logger.fdebug('[DDL] Cloudflare challenge from %s - asking FlareSolverr for cookies.' % host)
         try:
-            resp = self.session.post(mylar.CONFIG.FLARESOLVERR_URL, headers=self.flare_headers, timeout=90,
+            resp = self.session.post(flaresolverr_endpoint(), headers=self.flare_headers, timeout=90,
                                      json={'url': root, 'cmd': 'request.get', 'maxTimeout': 60000})
             solution = resp.json().get('solution') or {}
         except Exception as e:
@@ -329,7 +363,7 @@ class GC(object):
     def _flaresolverr_resolve(self, link):
         """Let FlareSolverr's browser follow the link and report where it ended up."""
         resp = self.session.post(
-            mylar.CONFIG.FLARESOLVERR_URL,
+            flaresolverr_endpoint(),
             json={'url': link, 'cmd': 'request.get', 'maxTimeout': 60000},
             headers=self.flare_headers,
             timeout=90,
@@ -1065,61 +1099,14 @@ class GC(object):
                                 logger.info('[MAIN-SERVER] HD-Digital preference detected...attempting %s' % kk['series'])
                                 link_matched = True
 
-                    if not link_matched and site_lp == 'mega':
-                        sub_site_chk = [y for y in tmp_sites if 'mega' in y]
-                        if sub_site_chk:
-                            try:
-                               kk = tmp_links[site_position['SD-Digital:mega']]
-                               logger.info('[MEGA] SD-Digital preference detected...attempting %s' % kk['series'])
-                               link_matched = True
-                            except KeyError:
-                                kk = tmp_links[site_position['normal:mega']]
-                                logger.info('[MEGA] mega preference detected...attempting %s' % kk['series'])
-                                link_matched = True
-
-                    elif not link_matched and site_lp == 'pixeldrain':
-                        sub_site_chk = [y for y in tmp_sites if 'pixel' in y]
-                        if sub_site_chk:
-                            try:
-                                kk = tmp_links[site_position['SD-Digital:pixeldrain']]
-                                logger.info('[PixelDrain] SD-Digital preference detected...attempting %s' % kk['series'])
-                                link_matched = True
-                            except KeyError:
-                                kk = tmp_links[site_position['normal:pixeldrain']]
-                                logger.info('[PixelDrain] PixelDrain preference detected...attempting %s' % kk['series'])
-                                link_matched = True
-
-                    elif not link_matched and site_lp == 'mediafire':
-                        sub_site_chk = [y for y in tmp_sites if 'mediafire' in y]
-                        if sub_site_chk:
-                            try:
-                                kk = tmp_links[site_position['SD-Digital:mediafire']]
-                                logger.info('[mediafire] SD-Digital preference detected...attempting %s' % kk['series'])
-                                link_matched = True
-                            except KeyError:
-                                kk = tmp_links[site_position['normal:mediafire']]
-                                logger.info('[mediafire] mediafire preference detected...attempting %s' % kk['series'])
-                                link_matched = True
-
-                    elif not link_matched and site_lp == 'main':
-                        try:
-                            kk = tmp_links[site_position['SD-Digital:download now']]
-                            logger.info('[MAIN-SERVER] SD-Digital preference detected...attempting %s' % kk['series'])
+                    if not link_matched and site_lp in FALLBACK_SITES:
+                        # no HD preference matched - take the SD / plain link for this host, or any
+                        # link it has at all; skip the host when the page has none
+                        found = first_site(site_position, FALLBACK_SITES[site_lp], HOST_MATCH[site_lp])
+                        if found is not None:
+                            kk = tmp_links[site_position[found]]
+                            logger.info('[%s] %s preference detected...attempting %s' % (site_lp.upper(), found, kk['series']))
                             link_matched = True
-                        except Exception as e:
-                            try:
-                                kk = tmp_links[site_position['SD-Digital:mirror download']]
-                                logger.info('[MIRROR-SERVER] SD-Digital preference detected...attempting %s' % kk['series'])
-                                link_matched = True
-                            except KeyError:
-                                try:
-                                    kk = tmp_links[site_position['normal:download now']]
-                                    logger.info('[MAIN-SERVER] main preference detected...attempting %s' % kk['series'])
-                                    link_matched = True
-                                except KeyError:
-                                    kk = tmp_links[site_position['normal:mirror download']]
-                                    logger.info('[MIRROR-SERVER] main-mirror preference detected...attempting %s' % kk['series'])
-                                    link_matched = True
 
                     if link_matched:
                         link = kk
@@ -1416,7 +1403,9 @@ class GC(object):
         if t.status_code not in (200, 206):
             t.close()
             if cf_challenged(t):
-                raise DDLError('Cloudflare challenge on %s' % (urllib.parse.urlsplit(link).hostname or link), challenged=True)
+                # the challenge may come from where a GetComics link redirected to (eg. fsN.comicfiles.ru)
+                where = t.url or link
+                raise DDLError('Cloudflare challenge on %s' % (urllib.parse.urlsplit(where).hostname or where), challenged=True, url=where)
             raise DDLError('HTTP %s returned for %s' % (t.status_code, link), rate_limited=t.status_code == 429,
                            retryable=t.status_code in RETRYABLE_STATUS, retry_after=_retry_after(t))
         if 'text/html' in t.headers.get('Content-Type', '').lower():
@@ -1429,17 +1418,22 @@ class GC(object):
         """_open_download, riding out what JD2 would: a Cloudflare challenge (solved once through
         FlareSolverr), a short Retry-After on a 429, and connection errors / 5xx answers (with back-off)."""
         attempt = 0
-        solved = False
+        solved = set()   # hosts already handed to FlareSolverr (a GetComics link can be challenged on two)
         while True:
             try:
                 return self._open_download(link, resume)
             except DDLError as e:
                 if e.challenged:
-                    if not solved and self._solve_challenge(link):
-                        solved = True
+                    where = e.url or link
+                    host = (urllib.parse.urlsplit(where).hostname or '').lower()
+                    if host not in solved and self._solve_challenge(where):
+                        solved.add(host)
                         continue
-                    raise DDLError('%s (%s)' % (e, 'still challenged after FlareSolverr' if solved else
-                                                'enable FlareSolverr in the DDL settings'))
+                    if host in solved:
+                        raise DDLError('%s (still challenged after FlareSolverr)' % e)
+                    if mylar.CONFIG.ENABLE_FLARESOLVERR and mylar.CONFIG.FLARESOLVERR_URL:
+                        raise DDLError('%s (FlareSolverr could not solve it)' % e)
+                    raise DDLError('%s (enable FlareSolverr in the DDL settings)' % e)
                 last_try = attempt >= DOWNLOAD_ATTEMPTS - 1
                 if e.rate_limited and e.retry_after is not None and e.retry_after <= RATE_LIMIT_MAX_WAIT and not last_try:
                     wait = e.retry_after

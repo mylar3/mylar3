@@ -245,7 +245,8 @@ def test_gc_cloudflare_challenge_without_flaresolverr_fails(env):
 def test_gc_cloudflare_challenge_on_file_server_solved_via_flaresolverr(env):
     env.ENABLE_FLARESOLVERR = True
     env.FLARESOLVERR_URL = 'http://flare:8191/v1'
-    s = Session(Resp(403, b'<html>', CHALLENGE), Resp(200, COMIC, {'Content-Length': str(len(COMIC))}))
+    s = Session(Resp(403, b'<html>', CHALLENGE, url='https://fs2.comicfiles.ru/x/file.cbz'),
+                Resp(200, COMIC, {'Content-Length': str(len(COMIC))}))
     s.cookies = requests.cookies.RequestsCookieJar()
     posts = []
 
@@ -277,6 +278,56 @@ def test_gc_cloudflare_challenge_still_failing_after_flaresolverr_gives_up(env):
     obj.flare_headers = {}
     result = obj.downloadit('rec1', 'https://fs2.comicfiles.ru/x/file.cbz', 'main', issueid='9', link_type='GC-Main')
     assert result['success'] is False and len(s.calls) == 2
+
+
+@pytest.mark.unit
+def test_gc_challenge_after_redirect_is_solved_for_the_file_server(env, monkeypatch):
+    # a getcomics.org/dls/ link redirects to fsN.comicfiles.ru, which is what challenges us
+    env.ENABLE_FLARESOLVERR = True
+    env.FLARESOLVERR_URL = 'http://flare:8191'
+    s = Session(Resp(403, b'<html>', CHALLENGE, url='https://fs2.comicfiles.ru/x/file.cbz'),
+                Resp(200, COMIC, {'Content-Length': str(len(COMIC))}, url='https://fs2.comicfiles.ru/x/file.cbz'))
+    s.cookies = requests.cookies.RequestsCookieJar()
+    posts = []
+
+    def post(url, json=None, **kw):
+        posts.append((url, json['url']))
+        body = {'solution': {'cookies': [{'name': 'cf_clearance', 'value': 'fs', 'domain': '.comicfiles.ru'}]}}
+        return types.SimpleNamespace(status_code=200, json=lambda: body)
+    s.post = post
+    obj = gc(s)
+    obj.flare_headers = {}
+    obj.refresh_cookies = lambda: pytest.fail('getcomics cookies were fine - the file server challenged')
+    result = obj.downloadit('rec1', 'https://getcomics.org/dls/abc', 'main', issueid='9', link_type='GC-Main')
+    assert result['success'] is True
+    assert posts == [('http://flare:8191/v1', 'https://fs2.comicfiles.ru/')]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('configured,expected', [
+    ('http://localhost:8193', 'http://localhost:8193/v1'),
+    ('http://localhost:8193/', 'http://localhost:8193/v1'),
+    ('http://localhost:8191/v1', 'http://localhost:8191/v1'),
+    (' http://flare:8191/v1 ', 'http://flare:8191/v1'),
+    ('', ''),
+])
+def test_flaresolverr_endpoint_adds_missing_v1(configured, expected):
+    assert getcomics.flaresolverr_endpoint(configured) == expected
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('sites,priority,expected', [
+    # the case that crashed: main is preferred but the page (after main failed) only has mega/mediafire
+    (['HD-Digital:mega', 'HD-Digital:mediafire', 'SD-Digital:mega', 'SD-Digital:mediafire'], 'main', None),
+    (['HD-Digital:mega', 'HD-Digital:mediafire', 'SD-Digital:mega', 'SD-Digital:mediafire'], 'mega', 'SD-Digital:mega'),
+    (['HD-Digital:mega'], 'mega', 'HD-Digital:mega'),
+    (['normal:mirror download', 'normal:mega'], 'main', 'normal:mirror download'),
+    (['SD-Digital:download now', 'normal:download now'], 'main', 'SD-Digital:download now'),
+    (['normal:pixeldrain'], 'mediafire', None),
+])
+def test_first_site_never_picks_a_missing_link(sites, priority, expected):
+    positions = {s: n for n, s in enumerate(sites)}
+    assert getcomics.first_site(positions, getcomics.FALLBACK_SITES[priority], getcomics.HOST_MATCH[priority]) == expected
 
 
 @pytest.mark.unit
