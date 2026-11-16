@@ -283,6 +283,11 @@
                                    <input type="text" placeholder="None" onfocus="if(this.value==this.defaultValue) this.value='$config["comicvine_api"]}';" name="comicvine_api" id="comicvine_api" value="${config['comicvine_api']}" title="get one for free @ https://comicvine.gamespot.com/api" size="40">
                                    <small>specify your own CV API key here </small>
                                 </div>
+                                <div class="row">
+                                   <label>ComicVine API URL</label>
+                                   <input type="text" placeholder="https://comicvine.gamespot.com/api/" name="comicvine_url" id="comicvine_url" value="${config['comicvine_url']}" size="40" title="ComicVine API base URL, or a ComicVine-compatible mirror">
+                                   <small>leave as the ComicVine default unless you use a ComicVine-compatible mirror (it needs that mirror's own API key above)</small>
+                                </div>
 
                                 <div class="row">
                                     <div class="row checkbox">

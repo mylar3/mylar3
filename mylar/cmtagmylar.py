@@ -12,6 +12,7 @@ import re
 import json
 import shutil
 import tempfile
+import time
 import zipfile
 import subprocess
 import xml.etree.ElementTree as ET
@@ -22,6 +23,9 @@ from mylar import logger, notifiers
 
 # seconds a single ComicTagger run may take (it queries ComicVine, which can stall)
 CT_TIMEOUT = 15 * 60
+
+# waits (seconds) before retrying a run that failed to reach ComicVine
+CV_RETRY_DELAYS = (10, 30)
 
 # Mylar's tag-type settings -> ComicTagger 1.6 tag ids
 TAG_TYPES = (
@@ -158,7 +162,7 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
         tagdisp = ', '.join(disp for _, disp in batch)
         logger.info('%s %s meta-tagging processing started.' % (module, tagdisp))
         args = build_tag_args(filepath, [t for t, _ in batch], metadata, issueid, skip_existing, mylar.CONFIG)
-        res = run_ct(base_cmd + args, module, redact)
+        res = run_ct_retrying(base_cmd + args, module, redact)
         if res is None:
             sendnotify('Error - ComicTagger timed out.', filename, module)
             tidyup(og_filepath, new_filepath, new_folder, manualmeta)
@@ -302,6 +306,24 @@ def run_ct(cmd, module, redact):
     return (results[-1] if results else None), out, err or ''
 
 
+def run_ct_retrying(cmd, module, redact, delays=None):
+    """run_ct(), retried when ComicVine couldn't be reached.
+
+    CT reports dropped connections, timeouts and server errors as fetch_data_failure
+    and doesn't retry them itself. Match failures and write errors aren't retried.
+    """
+    if delays is None:
+        delays = CV_RETRY_DELAYS
+    for attempt, delay in enumerate([0] + list(delays)):
+        if delay:
+            logger.info('%s[COMIC-TAGGER] Could not retrieve data from ComicVine - retrying in %s seconds (retry %s of %s).' % (module, delay, attempt, len(delays)))
+            time.sleep(delay)
+        res = run_ct(cmd, module, redact)
+        if res is None or res[0] is None or res[0].get('status') != 'fetch_data_failure':
+            return res
+    return res
+
+
 def parse_ct_json(text):
     """ComicTagger --json prints one JSON object per file; return them all."""
     results = []
@@ -352,6 +374,25 @@ def redacted_text(text, secrets):
         if s:
             text = text.replace(s, 'REDACTED')
     return text
+
+
+def tagged_by_current_comictagger(path):
+    """True if the archive's ComicInfo.xml notes say it was tagged by ComicTagger 1.6+.
+
+    Used to skip already-done files when (re)tagging a whole library, so the run can resume.
+    """
+    try:
+        if not zipfile.is_zipfile(path):
+            return False
+        with zipfile.ZipFile(path) as zf:
+            name = next((n for n in zf.namelist() if n.lower() == 'comicinfo.xml'), None)
+            if name is None:
+                return False
+            notes = ET.fromstring(zf.read(name)).findtext('Notes') or ''
+    except (OSError, zipfile.BadZipFile, ET.ParseError):
+        return False
+    match = re.search(r'Tagged with ComicTagger (\d+)\.(\d+)', notes)
+    return bool(match) and (int(match.group(1)), int(match.group(2))) >= (1, 6)
 
 
 def apply_comicinfo_overrides(path, story_arcs=None, story_arc_numbers=None, notes_format='Issue ID'):

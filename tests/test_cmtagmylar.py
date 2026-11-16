@@ -136,6 +136,42 @@ def test_describe_failure(result, expected):
     assert expected in cmtagmylar.describe_failure(result, 'trace\nboom')
 
 
+# ---------------------------------------------------------------- unit: ComicVine retry
+
+def fake_runs(monkeypatch, statuses):
+    calls, sleeps = [], []
+    results = iter(statuses)
+
+    def run_ct(cmd, module, redact):
+        calls.append(cmd)
+        status = next(results)
+        return None if status == 'timeout' else (({'status': status} if status else None), '', '')
+    monkeypatch.setattr(cmtagmylar, 'run_ct', run_ct)
+    monkeypatch.setattr(cmtagmylar.time, 'sleep', sleeps.append)
+    return calls, sleeps
+
+
+def test_retry_recovers_from_comicvine_network_error(monkeypatch):
+    calls, sleeps = fake_runs(monkeypatch, ['fetch_data_failure', 'success'])
+    result, _, _ = cmtagmylar.run_ct_retrying(['ct'], '', [], delays=(10, 30))
+    assert result['status'] == 'success'
+    assert len(calls) == 2 and sleeps == [10]
+
+
+def test_retry_gives_up_after_all_delays(monkeypatch):
+    calls, sleeps = fake_runs(monkeypatch, ['fetch_data_failure'] * 3)
+    result, _, _ = cmtagmylar.run_ct_retrying(['ct'], '', [], delays=(10, 30))
+    assert result['status'] == 'fetch_data_failure'
+    assert len(calls) == 3 and sleeps == [10, 30]
+
+
+@pytest.mark.parametrize('status', ['success', 'match_failure', 'write_failure', 'existing_tags', None, 'timeout'])
+def test_no_retry_for_other_outcomes(monkeypatch, status):
+    calls, sleeps = fake_runs(monkeypatch, [status])
+    cmtagmylar.run_ct_retrying(['ct'], '', [], delays=(10, 30))
+    assert len(calls) == 1 and sleeps == []
+
+
 # ---------------------------------------------------------------- unit: ComicInfo overrides
 
 CT_XML = (b"<?xml version='1.0' encoding='utf-8'?>\n<ComicInfo xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">"
@@ -168,6 +204,25 @@ def test_overrides_noop_leaves_file_untouched(tmp_path):
     assert cmtagmylar.apply_comicinfo_overrides(path, [], [], 'Issue ID') is False
     assert os.stat(path).st_mtime_ns == mtime
     assert comicinfo(path).findtext('Notes').endswith('[Issue ID 4242]')
+
+
+@pytest.mark.parametrize('notes,expected', [
+    ('Tagged with ComicTagger 1.6.0b10 using info from Comic Vine on 2026-11-16. [Issue ID 1]', True),
+    ('Tagged with ComicTagger 1.12.0 on 2030-01-01.', True),
+    ('Tagged with ComicTagger 1.3.5 [ninjas.walk.alone] using info from Comic Vine on 2024-01-01. [Issue ID 1]', False),
+    ('Scanned by someone', False),
+])
+def test_tagged_by_current_comictagger(tmp_path, notes, expected):
+    path = make_cbz(str(tmp_path / 'n.cbz'), ('<ComicInfo><Notes>%s</Notes></ComicInfo>' % notes).encode())
+    assert cmtagmylar.tagged_by_current_comictagger(path) is expected
+
+
+def test_tagged_by_current_comictagger_untagged_or_unreadable(tmp_path):
+    assert cmtagmylar.tagged_by_current_comictagger(make_cbz(str(tmp_path / 'u.cbz'))) is False
+    junk = tmp_path / 'j.cbz'
+    junk.write_bytes(b'nope')
+    assert cmtagmylar.tagged_by_current_comictagger(str(junk)) is False
+    assert cmtagmylar.tagged_by_current_comictagger(str(tmp_path / 'missing.cbz')) is False
 
 
 def test_overrides_without_comicinfo(tmp_path):
