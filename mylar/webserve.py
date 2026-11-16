@@ -8356,7 +8356,7 @@ class WebInterface(object):
 
             metaresponse = cmtagmylar.run(dirName, issueid=issueid, filename=filename, comversion=vol_label, manualmeta=True, readingorder=readingorder, agerating=agerating)
         except ImportError:
-            logger.warn(module + ' comictaggerlib not found on system. Ensure the ENTIRE lib directory is located within mylar/lib/comictaggerlib/ directory.')
+            logger.warn(module + ' metatagging could not be loaded. Check ComicTagger is installed (pip install -r requirements.txt).')
             metaresponse = "fail"
 
         if metaresponse == "fail":

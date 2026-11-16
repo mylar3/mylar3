@@ -1533,10 +1533,14 @@ class Config(object):
                 self.OPDS_ENDPOINT = self.OPDS_ENDPOINT[:-1]
             config.set('OPDS', 'opds_endpoint', self.OPDS_ENDPOINT.strip())
 
-        #comictagger - force to use included version if option is enabled.
-        import comictaggerlib.ctversion as ctversion
-        logger.info('[COMICTAGGER] Version detected: %s' % ctversion.version)
-        #if any([self.ENABLE_META, self.CBR2CBZ_ONLY]):
+        # comictagger is an installed dependency (requirements.txt); Mylar runs it through
+        # the comictagger.py launcher in PROG_DIR. A missing install only disables tagging.
+        try:
+            import comictaggerlib.ctversion as ctversion
+            logger.info('[COMICTAGGER] Version detected: %s' % ctversion.version)
+        except ImportError:
+            if any([self.ENABLE_META, self.CBR2CBZ_ONLY]):
+                logger.warn('[COMICTAGGER] ComicTagger is not installed - metatagging and cbr-to-cbz conversion will fail. Run: pip install -r requirements.txt')
         mylar.CMTAGGER_PATH = mylar.PROG_DIR
 
         if not ([self.CT_NOTES_FORMAT == 'CVDB', self.CT_NOTES_FORMAT == 'Issue ID']):

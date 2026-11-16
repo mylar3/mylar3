@@ -23,6 +23,12 @@ six>=1.13.0
 tenacity>=8.2.3
 urllib3>=1.26,<3
 
+# ComicTagger (metatagging, cbr-to-cbz). Pinned to the 1.6.0-beta.10 tag's commit: that
+# release was never published to PyPI. Needs Python >= 3.10, git, and ICU for pyicu
+# (macOS: `brew install icu4c`, then put `$(brew --prefix icu4c)/bin` on PATH while installing).
+# Mylar's compatibility patches live in comictagger.py and mylar/cmtagmylar.py.
+comictagger[cbr,archived_tags] @ git+https://github.com/comictagger/comictagger.git@ba9b44618c50debbb10abff9fe1d6e2e915299ec
+
 #### OPTIONAL ####
 # cfscrape is unmaintained and only used by the torrent providers (WWT/32P). It requires
 # urllib3<2, so it is no longer installed by default - see mylar/cfcompat.py.
