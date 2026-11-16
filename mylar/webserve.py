@@ -8538,6 +8538,25 @@ class WebInterface(object):
     #   failed: {IssueID: timestamp} of issues that didn't tag (skipped unless retry_failed=1)
     _library_retag = {'running': False}
     _library_retag_lock = threading.Lock()
+    # (first, max) seconds to pause when ComicVine/the mirror rate-limits; doubles each time, resets on success
+    RETAG_RATE_LIMIT_PAUSES = (60, 900)
+
+    def _retag_pause(self, state, seconds, deadline, module):
+        """Sleep through a rate limit. Returns False if a stop or the batch time limit interrupts it."""
+        resume = time.time() + seconds
+        state['paused_until'] = time.strftime('%H:%M:%S', time.localtime(resume))
+        logger.info('%s ComicVine rate limit reached - pausing for %s seconds (until %s), then retrying.' % (module, seconds, state['paused_until']))
+        try:
+            while time.time() < resume:
+                if state['stop']:
+                    return False
+                if deadline is not None and time.monotonic() >= deadline:
+                    state['stop'], state['stop_reason'] = True, 'time limit reached'
+                    return False
+                time.sleep(min(5, max(0, resume - time.time())))
+            return True
+        finally:
+            state['paused_until'] = None
 
     @staticmethod
     def _truthy(value):
@@ -8587,7 +8606,7 @@ class WebInterface(object):
                      'started': time.strftime('%Y-%m-%d %H:%M:%S'), 'finished': None, 'minutes': minutes,
                      'retry_failed': self._truthy(retry_failed), 'retag_all': self._truthy(retag_all),
                      'total': 0, 'processed': 0, 'tagged': 0, 'skipped': 0, 'skipped_failed': 0, 'failed': 0,
-                     'remaining': None, 'current': None}
+                     'rate_limited': 0, 'paused_until': None, 'remaining': None, 'current': None}
             WebInterface._library_retag = state
         threading.Thread(target=self._thread_retag_library, args=[state], name='LIBRARY-RETAG', daemon=True).start()
         return json.dumps(dict(state, status='started'))
@@ -8618,6 +8637,7 @@ class WebInterface(object):
         module = '[LIBRARY-RETAG]'
         progress = {'done': {}, 'failed': {}} if state['retag_all'] else self._load_library_retag_progress()
         deadline = time.monotonic() + state['minutes'] * 60 if state['minutes'] else None
+        backoff = self.RETAG_RATE_LIMIT_PAUSES[0]
 
         def file_sig(path):
             try:
@@ -8669,21 +8689,37 @@ class WebInterface(object):
                         state['skipped'] += 1
                         continue
 
-                try:
-                    self.manual_metatag(row['IssueID'], comicid=row['ComicID'], group=True)
-                except Exception as e:
-                    logger.warn('%s Error tagging %s: %s' % (module, path, e))
-                # manual_metatag only logs failures, so check the file it should have written
-                done_path = os.path.splitext(path)[0] + '.cbz'
-                if cmtagmylar.tagged_by_current_comictagger(done_path):
-                    progress['done'][issueid] = file_sig(done_path)
-                    progress['failed'].pop(issueid, None)
-                    state['tagged'] += 1
-                    series_changed = True
-                else:
+                interrupted = False
+                while True:
+                    attempt_started = time.time()
+                    try:
+                        self.manual_metatag(row['IssueID'], comicid=row['ComicID'], group=True)
+                    except Exception as e:
+                        logger.warn('%s Error tagging %s: %s' % (module, path, e))
+                    # manual_metatag only logs failures, so check the file it should have written
+                    done_path = os.path.splitext(path)[0] + '.cbz'
+                    if cmtagmylar.tagged_by_current_comictagger(done_path):
+                        progress['done'][issueid] = file_sig(done_path)
+                        progress['failed'].pop(issueid, None)
+                        state['tagged'] += 1
+                        series_changed = True
+                        backoff = self.RETAG_RATE_LIMIT_PAUSES[0]
+                        break
+                    if cmtagmylar.LAST_RATE_LIMITED >= attempt_started:
+                        # not this issue's fault: wait for the limit to clear, then retry it
+                        state['rate_limited'] += 1
+                        self._save_library_retag_progress(progress)
+                        if not self._retag_pause(state, backoff, deadline, module):
+                            interrupted = True
+                            break
+                        backoff = min(backoff * 2, self.RETAG_RATE_LIMIT_PAUSES[1])
+                        continue
                     progress['failed'][issueid] = time.strftime('%Y-%m-%d %H:%M:%S')
                     state['failed'] += 1
                     logger.warn('%s Not tagged: %s' % (module, path))
+                    break
+                if interrupted:
+                    break        # this issue stays pending for the next batch
                 state['processed'] += 1
                 if state['processed'] % 25 == 0:
                     self._save_library_retag_progress(progress)
@@ -8708,8 +8744,8 @@ class WebInterface(object):
             state['finished'] = time.strftime('%Y-%m-%d %H:%M:%S')
             if state['remaining'] == 0 and not state['stop_reason']:
                 state['stop_reason'] = 'complete'
-            summary = 'this batch tagged %s, failed %s. Overall: %s/%s done, %s failed, %s remaining (%s).' % (
-                state['tagged'], state['failed'], done, state['total'], failed, state['remaining'], state['stop_reason'] or 'finished')
+            summary = 'this batch tagged %s, failed %s, paused %s times for rate limits. Overall: %s/%s done, %s failed, %s remaining (%s).' % (
+                state['tagged'], state['failed'], state.get('rate_limited', 0), done, state['total'], failed, state['remaining'], state['stop_reason'] or 'finished')
             logger.info('%s Batch finished: %s' % (module, summary))
             mylar.GLOBAL_MESSAGES = {'status': 'success' if not state['failed'] else 'failure', 'comicname': None, 'seriesyear': None, 'comicid': None, 'tables': 'both', 'message': 'Library retag: %s' % summary}
 

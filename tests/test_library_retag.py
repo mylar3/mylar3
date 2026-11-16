@@ -37,21 +37,29 @@ def library(tmp_path, monkeypatch):
     monkeypatch.setattr(mylar, 'DATA_DIR', str(data_dir), raising=False)
     monkeypatch.setattr(mylar, 'GLOBAL_MESSAGES', None, raising=False)
     fail = {'b1'}
+    rate_limits = {}                                   # issueid -> how many attempts get rate-limited
+    sleeps = []
+    monkeypatch.setattr(webserve.time, 'sleep', sleeps.append)
+    monkeypatch.setattr(cmtagmylar, 'LAST_RATE_LIMITED', 0.0)
 
     def manual_metatag(self, issueid, comicid=None, group=False):
         tagged.append(issueid)
+        if rate_limits.get(issueid):
+            rate_limits[issueid] -= 1
+            cmtagmylar.LAST_RATE_LIMITED = webserve.time.time() + 1
+            return
         if issueid not in fail:
             loc = next(r for r in rows if r['IssueID'] == issueid)
             make_cbz(os.path.join(loc['ComicLocation'], loc['Location']), TAGGED)
     monkeypatch.setattr(webserve.WebInterface, 'manual_metatag', manual_metatag)
-    return types.SimpleNamespace(rescans=rescans, tagged=tagged, fail=fail, a=a,
+    return types.SimpleNamespace(rescans=rescans, tagged=tagged, fail=fail, a=a, rate_limits=rate_limits, sleeps=sleeps,
                                  progress_file=str(data_dir / 'library_retag.json'))
 
 
 def new_state(**kw):
     state = {'running': True, 'stop': False, 'stop_reason': None, 'minutes': 0, 'retry_failed': False, 'retag_all': False,
              'total': 0, 'processed': 0, 'tagged': 0, 'skipped': 0, 'skipped_failed': 0, 'failed': 0,
-             'remaining': None, 'current': None, 'finished': None}
+             'rate_limited': 0, 'paused_until': None, 'remaining': None, 'current': None, 'finished': None}
     state.update(kw)
     return state
 
@@ -129,6 +137,68 @@ def test_time_limit_stops_batch_and_next_batch_resumes(library, monkeypatch):
     second = run_batch(minutes=60)
     assert library.tagged == ['a2', 'b1']
     assert second['remaining'] == 0
+
+
+@pytest.fixture
+def fast_clock(monkeypatch):
+    """time.time() that jumps forward by each sleep, so pauses finish instantly."""
+    import time as real_time
+    now = [real_time.time()]                                   # realistic epoch: zipfile rejects pre-1980 times
+    monkeypatch.setattr(webserve.time, 'time', lambda: now[0])
+    monkeypatch.setattr(webserve.time, 'sleep', lambda s: now.__setitem__(0, now[0] + s))
+    return now
+
+
+def test_rate_limit_pauses_then_retries_same_issue(library, fast_clock):
+    library.rate_limits['a2'] = 2                              # refused twice, then works
+
+    state = run_batch()
+
+    assert library.tagged == ['a2', 'a2', 'a2', 'b1']
+    assert state['rate_limited'] == 2
+    assert (state['tagged'], state['failed']) == (1, 1)       # a2 tagged; only b1 (a real failure) failed
+    assert 'a2' not in progress(library)['failed']
+    assert state['paused_until'] is None
+
+
+def test_rate_limit_backoff_doubles_and_caps(library, monkeypatch, fast_clock):
+    pauses = []
+    real = webserve.WebInterface._retag_pause
+    monkeypatch.setattr(webserve.WebInterface, '_retag_pause', lambda self, st, s, d, m: pauses.append(s) or real(self, st, s, d, m))
+    library.rate_limits['a2'] = 6
+
+    run_batch()
+
+    assert pauses == [60, 120, 240, 480, 900, 900]
+
+
+def test_time_limit_during_rate_limit_pause_leaves_issue_pending(library, monkeypatch, fast_clock):
+    library.rate_limits['a2'] = 99
+    clock = iter([0, 0, 0] + [10 ** 6] * 50)                   # deadline passes during the first pause
+    monkeypatch.setattr(webserve.time, 'monotonic', lambda: next(clock))
+
+    state = run_batch(minutes=60)
+
+    assert state['stop_reason'] == 'time limit reached'
+    assert library.tagged == ['a2']
+    assert state['failed'] == 0 and 'a2' not in progress(library)['failed']
+    assert state['remaining'] == 2                            # a2 and b1 still to do
+
+
+def test_stop_during_rate_limit_pause(library, monkeypatch, fast_clock):
+    library.rate_limits['a2'] = 99
+    real_sleep = webserve.time.sleep
+
+    def sleep_then_stop(s):
+        WebInterfaceState['stop'] = True
+        real_sleep(s)
+    state = new_state()
+    WebInterfaceState = state
+    monkeypatch.setattr(webserve.time, 'sleep', sleep_then_stop)
+
+    webserve.WebInterface()._thread_retag_library(state)
+
+    assert library.tagged == ['a2'] and state['failed'] == 0
 
 
 def test_retag_all_ignores_progress_and_existing_tags(library):

@@ -145,7 +145,11 @@ def fake_runs(monkeypatch, statuses):
     def run_ct(cmd, module, redact):
         calls.append(cmd)
         status = next(results)
-        return None if status == 'timeout' else (({'status': status} if status else None), '', '')
+        if status == 'timeout':
+            return None
+        if status == 'rate_limited':
+            return {'status': 'fetch_data_failure'}, '', 'Comic Vine encountered a Network error. Rate Limit Error: Check your current API usage limit'
+        return ({'status': status} if status else None), '', ''
     monkeypatch.setattr(cmtagmylar, 'run_ct', run_ct)
     monkeypatch.setattr(cmtagmylar.time, 'sleep', sleeps.append)
     return calls, sleeps
@@ -163,6 +167,25 @@ def test_retry_gives_up_after_all_delays(monkeypatch):
     result, _, _ = cmtagmylar.run_ct_retrying(['ct'], '', [], delays=(10, 30))
     assert result['status'] == 'fetch_data_failure'
     assert len(calls) == 3 and sleeps == [10, 30]
+
+
+def test_rate_limit_is_flagged_and_not_retried(monkeypatch):
+    monkeypatch.setattr(mylar, 'CONFIG', types.SimpleNamespace(COMICVINE_URL='https://cvcache.example/api/'), raising=False)
+    monkeypatch.setattr(cmtagmylar, 'LAST_RATE_LIMITED', 0.0)
+    calls, sleeps = fake_runs(monkeypatch, ['rate_limited'])
+
+    result, _, err = cmtagmylar.run_ct_retrying(['ct'], '', [], delays=(10, 30))
+
+    assert len(calls) == 1 and sleeps == []              # CT already waited on the limit itself
+    assert cmtagmylar.LAST_RATE_LIMITED > 0
+    assert 'rate limit' in cmtagmylar.describe_failure(result, err)
+
+
+def test_is_rate_limited():
+    assert cmtagmylar.is_rate_limited({'status': 'fetch_data_failure'}, 'x Rate Limit Error: y')
+    assert not cmtagmylar.is_rate_limited({'status': 'fetch_data_failure'}, 'Connection aborted')
+    assert not cmtagmylar.is_rate_limited({'status': 'match_failure'}, 'rate limit')
+    assert not cmtagmylar.is_rate_limited(None, 'rate limit')
 
 
 @pytest.mark.parametrize('status', ['success', 'match_failure', 'write_failure', 'existing_tags', None, 'timeout'])

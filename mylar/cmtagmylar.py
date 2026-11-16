@@ -27,6 +27,10 @@ CT_TIMEOUT = 15 * 60
 # waits (seconds) before retrying a run that failed to reach ComicVine
 CV_RETRY_DELAYS = (10, 30)
 
+# time.time() of the last run refused by ComicVine (or a mirror) for exceeding its rate limit.
+# The library retag watches this to pause instead of counting the issue as failed.
+LAST_RATE_LIMITED = 0.0
+
 # Mylar's tag-type settings -> ComicTagger 1.6 tag ids
 TAG_TYPES = (
     ('CT_TAG_CR', 'cr', 'ComicRack tagging'),
@@ -312,6 +316,7 @@ def run_ct_retrying(cmd, module, redact, delays=None):
     CT reports dropped connections, timeouts and server errors as fetch_data_failure
     and doesn't retry them itself. Match failures and write errors aren't retried.
     """
+    global LAST_RATE_LIMITED
     if delays is None:
         delays = CV_RETRY_DELAYS
     for attempt, delay in enumerate([0] + list(delays)):
@@ -321,7 +326,17 @@ def run_ct_retrying(cmd, module, redact, delays=None):
         res = run_ct(cmd, module, redact)
         if res is None or res[0] is None or res[0].get('status') != 'fetch_data_failure':
             return res
+        if is_rate_limited(res[0], res[2]):
+            # CT already waited ~40s on the limit itself; a short retry won't help
+            LAST_RATE_LIMITED = time.time()
+            logger.warn('%s[COMIC-TAGGER] ComicVine rate limit reached (%s).' % (module, mylar.CONFIG.COMICVINE_URL))
+            return res
     return res
+
+
+def is_rate_limited(result, err):
+    """True when CT gave up because ComicVine (or a mirror) answered 420/429 rate limit."""
+    return bool(result) and result.get('status') == 'fetch_data_failure' and 'rate limit' in (err or '').lower()
 
 
 def parse_ct_json(text):
@@ -359,6 +374,8 @@ def describe_failure(result, err):
             'low_confidence_match': 'Only a low-confidence match was found on ComicVine',
         }.get(match, 'Unable to match the issue on ComicVine')
     if status == 'fetch_data_failure':
+        if is_rate_limited(result, err):
+            return 'ComicVine rate limit reached - unable to retrieve issue details'
         return 'Unable to retrieve issue details from ComicVine'
     if status in ('write_failure', 'write_permission_failure'):
         return 'Unable to write metadata to the archive'
