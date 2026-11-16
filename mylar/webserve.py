@@ -8532,26 +8532,62 @@ class WebInterface(object):
     thread_that_meta.exposed = True
 
     # ---- whole-library (re)tag: /retag_library, /retag_library_status, /retag_library_stop ----
+    # Runs in time-boxed batches (minutes=60 by default); each batch carries on where the last
+    # stopped. Progress lives in DATA_DIR/library_retag.json:
+    #   done:   {IssueID: [mtime, size]} of files tagged by ComicTagger 1.6+ (skipped without opening)
+    #   failed: {IssueID: timestamp} of issues that didn't tag (skipped unless retry_failed=1)
     _library_retag = {'running': False}
     _library_retag_lock = threading.Lock()
 
-    def retag_library(self, force=False, retag_all=False):
-        """(Re)tag every downloaded cbz/cbr in the library in one background job.
+    @staticmethod
+    def _truthy(value):
+        return str(value).lower() in ('1', 'true', 'yes', 'on')
 
-        Files already tagged by ComicTagger 1.6+ are skipped unless retag_all=1, so a stopped or
-        interrupted run can simply be started again. Ignores CV batch-limit protection, so it
-        refuses to run against comicvine.gamespot.com itself unless force=1.
+    @staticmethod
+    def _library_retag_file():
+        return os.path.join(mylar.DATA_DIR, 'library_retag.json')
+
+    @classmethod
+    def _load_library_retag_progress(cls):
+        try:
+            with open(cls._library_retag_file()) as fh:
+                data = json.load(fh)
+            return {'done': dict(data.get('done', {})), 'failed': dict(data.get('failed', {}))}
+        except (OSError, ValueError):
+            return {'done': {}, 'failed': {}}
+
+    @classmethod
+    def _save_library_retag_progress(cls, progress):
+        path = cls._library_retag_file()
+        tmp = path + '.tmp'
+        with open(tmp, 'w') as fh:
+            json.dump(progress, fh)
+        os.replace(tmp, path)
+
+    def retag_library(self, minutes=60, retry_failed=False, retag_all=False, force=False):
+        """(Re)tag downloaded cbz/cbr files across the whole library, in a background batch.
+
+        minutes:      stop after this long (0 = no limit). Start it again to carry on.
+        retry_failed: also retry issues that failed in earlier batches.
+        retag_all:    ignore earlier progress and existing 1.6 tags; retag everything.
+        force:        allow running against comicvine.gamespot.com itself.
         """
         cherrypy.response.headers['Content-Type'] = 'application/json'
         url = (mylar.CONFIG.COMICVINE_URL or '').lower()
-        if 'comicvine.gamespot.com' in url and str(force) not in ('1', 'true', 'True'):
+        if 'comicvine.gamespot.com' in url and not self._truthy(force):
             return json.dumps({'status': 'refused', 'message': 'Library retag is meant for a ComicVine mirror. Against ComicVine itself this would take days and hit its API limits - set a mirror as the ComicVine API URL, or pass force=1.'})
+        try:
+            minutes = max(0.0, float(minutes))
+        except (TypeError, ValueError):
+            return json.dumps({'status': 'error', 'message': 'minutes must be a number'})
         with self._library_retag_lock:
             if self._library_retag.get('running'):
                 return json.dumps(dict(self._library_retag, status='already running'))
-            state = {'running': True, 'stop': False, 'started': time.strftime('%Y-%m-%d %H:%M:%S'), 'finished': None,
-                     'total': 0, 'processed': 0, 'tagged': 0, 'skipped': 0, 'failed': 0, 'current': None,
-                     'retag_all': str(retag_all) in ('1', 'true', 'True')}
+            state = {'running': True, 'stop': False, 'stop_reason': None,
+                     'started': time.strftime('%Y-%m-%d %H:%M:%S'), 'finished': None, 'minutes': minutes,
+                     'retry_failed': self._truthy(retry_failed), 'retag_all': self._truthy(retag_all),
+                     'total': 0, 'processed': 0, 'tagged': 0, 'skipped': 0, 'skipped_failed': 0, 'failed': 0,
+                     'remaining': None, 'current': None}
             WebInterface._library_retag = state
         threading.Thread(target=self._thread_retag_library, args=[state], name='LIBRARY-RETAG', daemon=True).start()
         return json.dumps(dict(state, status='started'))
@@ -8559,13 +8595,20 @@ class WebInterface(object):
 
     def retag_library_status(self):
         cherrypy.response.headers['Content-Type'] = 'application/json'
-        return json.dumps(self._library_retag)
+        state = dict(self._library_retag)
+        if not state.get('running'):
+            # report overall progress even when no batch is running
+            progress = self._load_library_retag_progress()
+            state['done_overall'] = len(progress['done'])
+            state['failed_overall'] = len(progress['failed'])
+        return json.dumps(state)
     retag_library_status.exposed = True
 
     def retag_library_stop(self):
         cherrypy.response.headers['Content-Type'] = 'application/json'
         if self._library_retag.get('running'):
             self._library_retag['stop'] = True
+            self._library_retag['stop_reason'] = 'stop requested'
             return json.dumps({'status': 'stopping', 'message': 'Will stop after the current issue.'})
         return json.dumps({'status': 'not running'})
     retag_library_stop.exposed = True
@@ -8573,6 +8616,16 @@ class WebInterface(object):
     def _thread_retag_library(self, state):
         from . import cmtagmylar
         module = '[LIBRARY-RETAG]'
+        progress = {'done': {}, 'failed': {}} if state['retag_all'] else self._load_library_retag_progress()
+        deadline = time.monotonic() + state['minutes'] * 60 if state['minutes'] else None
+
+        def file_sig(path):
+            try:
+                st = os.stat(path)
+                return [int(st.st_mtime), st.st_size]
+            except OSError:
+                return None
+
         try:
             myDB = db.DBConnection()
             query = ("SELECT a.ComicID, a.ComicName, a.ComicYear, a.ComicLocation, b.IssueID, b.Location FROM comics a JOIN %s b ON a.ComicID=b.ComicID "
@@ -8582,52 +8635,82 @@ class WebInterface(object):
                 rows += list(myDB.select(query % ('annuals', ' AND NOT b.Deleted')))
             rows = [r for r in rows if os.path.splitext(r['Location'])[1].lower() in ('.cbz', '.cbr')]
             state['total'] = len(rows)
-            series_count = len({r['ComicID'] for r in rows})
-            logger.info('%s Starting: %s issues across %s series (%s).' % (module, len(rows), series_count, 'retagging everything' if state['retag_all'] else 'skipping files already tagged by ComicTagger 1.6+'))
+            logger.info('%s Starting batch: %s issues across %s series, %s already done, %s failed earlier%s.' % (
+                module, len(rows), len({r['ComicID'] for r in rows}), len(progress['done']), len(progress['failed']),
+                ', time limit %s minutes' % state['minutes'] if deadline else ''))
 
             current_series = None
             series_changed = False
             for row in rows:
                 if state['stop']:
-                    logger.info('%s Stop requested.' % module)
+                    break
+                if deadline is not None and time.monotonic() >= deadline:
+                    state['stop'], state['stop_reason'] = True, 'time limit reached'
                     break
                 if row['ComicID'] != current_series:
                     if current_series is not None and series_changed:
                         updater.forceRescan(current_series)
                     current_series, series_changed = row['ComicID'], False
-                state['current'] = '%s (%s) - %s' % (row['ComicName'], row['ComicYear'], row['Location'])
+                issueid = str(row['IssueID'])
                 path = os.path.join(row['ComicLocation'] or '', row['Location'])
+                state['current'] = '%s (%s) - %s' % (row['ComicName'], row['ComicYear'], row['Location'])
 
-                if not state['retag_all'] and cmtagmylar.tagged_by_current_comictagger(path):
-                    state['skipped'] += 1
+                if not state['retag_all']:
+                    if issueid in progress['failed'] and not state['retry_failed']:
+                        state['skipped_failed'] += 1
+                        continue
+                    sig = progress['done'].get(issueid)
+                    if sig is not None and sig == file_sig(path):
+                        state['skipped'] += 1
+                        continue
+                    if cmtagmylar.tagged_by_current_comictagger(path):
+                        progress['done'][issueid] = file_sig(path)
+                        progress['failed'].pop(issueid, None)
+                        state['skipped'] += 1
+                        continue
+
+                try:
+                    self.manual_metatag(row['IssueID'], comicid=row['ComicID'], group=True)
+                except Exception as e:
+                    logger.warn('%s Error tagging %s: %s' % (module, path, e))
+                # manual_metatag only logs failures, so check the file it should have written
+                done_path = os.path.splitext(path)[0] + '.cbz'
+                if cmtagmylar.tagged_by_current_comictagger(done_path):
+                    progress['done'][issueid] = file_sig(done_path)
+                    progress['failed'].pop(issueid, None)
+                    state['tagged'] += 1
+                    series_changed = True
                 else:
-                    try:
-                        self.manual_metatag(row['IssueID'], comicid=row['ComicID'], group=True)
-                    except Exception as e:
-                        logger.warn('%s Error tagging %s: %s' % (module, path, e))
-                    # manual_metatag only logs failures, so check the file it should have written
-                    done_path = os.path.splitext(path)[0] + '.cbz'
-                    if cmtagmylar.tagged_by_current_comictagger(done_path):
-                        state['tagged'] += 1
-                        series_changed = True
-                    else:
-                        state['failed'] += 1
-                        logger.warn('%s Not tagged: %s' % (module, path))
+                    progress['failed'][issueid] = time.strftime('%Y-%m-%d %H:%M:%S')
+                    state['failed'] += 1
+                    logger.warn('%s Not tagged: %s' % (module, path))
                 state['processed'] += 1
-                if state['processed'] % 50 == 0:
-                    logger.info('%s Progress: %s/%s (tagged %s, skipped %s, failed %s)' % (module, state['processed'], state['total'], state['tagged'], state['skipped'], state['failed']))
+                if state['processed'] % 25 == 0:
+                    self._save_library_retag_progress(progress)
+                    logger.info('%s Progress: tagged %s, failed %s this batch (%s/%s done overall)' % (
+                        module, state['tagged'], state['failed'], len(progress['done']), state['total']))
 
             if current_series is not None and series_changed:
                 updater.forceRescan(current_series)
         except Exception as e:
+            state['stop_reason'] = 'error: %s' % e
             logger.error('%s Aborted: %s' % (module, e))
         finally:
+            try:
+                self._save_library_retag_progress(progress)
+            except OSError as e:
+                logger.warn('%s Unable to save progress: %s' % (module, e))
+            done = len(progress['done'])
+            failed = len(progress['failed'])
+            state['remaining'] = max(0, state['total'] - done - failed) if state['total'] else None
             state['running'] = False
             state['current'] = None
             state['finished'] = time.strftime('%Y-%m-%d %H:%M:%S')
-            summary = '%s/%s issues processed: %s tagged, %s already tagged, %s failed%s.' % (
-                state['processed'], state['total'], state['tagged'], state['skipped'], state['failed'], ' (stopped early)' if state['stop'] else '')
-            logger.info('%s Finished. %s' % (module, summary))
+            if state['remaining'] == 0 and not state['stop_reason']:
+                state['stop_reason'] = 'complete'
+            summary = 'this batch tagged %s, failed %s. Overall: %s/%s done, %s failed, %s remaining (%s).' % (
+                state['tagged'], state['failed'], done, state['total'], failed, state['remaining'], state['stop_reason'] or 'finished')
+            logger.info('%s Batch finished: %s' % (module, summary))
             mylar.GLOBAL_MESSAGES = {'status': 'success' if not state['failed'] else 'failure', 'comicname': None, 'seriesyear': None, 'comicid': None, 'tables': 'both', 'message': 'Library retag: %s' % summary}
 
     def CreateFolders(self, createfolders=None):
