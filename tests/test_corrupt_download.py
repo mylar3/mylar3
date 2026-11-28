@@ -1,0 +1,175 @@
+import os
+import queue
+import types
+
+import pytest
+
+import mylar
+from mylar import db, PostProcessor
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path):
+    monkeypatch.setattr(mylar, 'DATA_DIR', str(tmp_path))
+    monkeypatch.setattr(mylar, 'CONFIG', types.SimpleNamespace(FAILED_DOWNLOAD_HANDLING=True, FAILED_AUTO=True), raising=False)
+    monkeypatch.setattr(mylar, 'SEARCH_QUEUE', queue.Queue(), raising=False)
+    myDB = db.DBConnection()
+    for sql in ('CREATE TABLE issues (IssueID TEXT, ComicID TEXT, ComicName TEXT, Issue_Number TEXT, Status TEXT)',
+                'CREATE TABLE annuals (IssueID TEXT, ComicID TEXT, ComicName TEXT, Issue_Number TEXT, Status TEXT, Deleted INTEGER)',
+                'CREATE TABLE snatched (IssueID TEXT, ComicName TEXT, Issue_Number TEXT, Size INTEGER, DateAdded TEXT, Status TEXT,'
+                ' FolderName TEXT, ComicID TEXT, Provider TEXT, Hash TEXT, crc TEXT)',
+                'CREATE TABLE nzblog (IssueID TEXT, NZBName TEXT, SARC TEXT, PROVIDER TEXT, ID TEXT, AltNZBName TEXT, OneOff TEXT)',
+                'CREATE TABLE failed (ID TEXT, Status TEXT, ComicID TEXT, IssueID TEXT, Provider TEXT, ComicName TEXT,'
+                ' Issue_Number TEXT, NZBName TEXT, DateFailed TEXT)'):
+        myDB.action(sql)
+    myDB.action("INSERT INTO issues VALUES ('460311', '71', 'Deadpool', '32', 'Snatched')")
+    myDB.action("INSERT INTO snatched (IssueID, ComicName, Issue_Number, Status, ComicID, Provider)"
+                " VALUES ('460311', 'Deadpool', '32', 'Snatched', '71', 'althub')")
+    myDB.action("INSERT INTO nzblog VALUES ('460311', 'Deadpool.32.(2014)', NULL, 'althub', 'abc123',"
+                " 'DeadpoolVol.30322011DigitalGKing-Empire', NULL)")
+
+    process = tmp_path / 'process'
+    folder = process / 'Deadpool Vol. 3 032 (2011) (Digital) (GKing-Empire)'
+    folder.mkdir(parents=True)
+    bad = folder / 'Deadpool Vol. 3 032 (2011) (Digital) (GKing-Empire).cbr'
+    bad.write_bytes(b'\0' * 64)
+    pp = object.__new__(PostProcessor.PostProcessor)
+    pp.nzb_folder = str(process)
+    yield types.SimpleNamespace(db=myDB, pp=pp, bad=str(bad), process=process)
+    db.close_thread_connections()
+
+
+def _status(env):
+    return env.db.selectone("SELECT Status FROM issues WHERE IssueID='460311'").fetchone()['Status']
+
+
+@pytest.mark.unit
+def test_download_key_matches_the_stored_alt_name():
+    assert PostProcessor.download_key('Fables - The Wolf Among Us 013 (2015) (digital-Empire)') == \
+        PostProcessor.download_key('Fables-TheWolfAmongUs0132015digital-Empire')
+
+
+@pytest.mark.unit
+def test_corrupt_snatched_download_is_failed_and_searched_again(env):
+    assert env.pp.fail_corrupt_download(env.bad) is True
+    failed = env.db.select('SELECT ID, Provider, Status, IssueID FROM failed')
+    assert [tuple(r) for r in failed] == [('abc123', 'althub', 'Failed', '460311')]
+    assert _status(env) == 'Wanted'
+    assert mylar.SEARCH_QUEUE.get_nowait() == {'issueid': '460311', 'comicid': '71'}
+
+
+@pytest.mark.unit
+def test_already_failed_download_is_not_failed_again(env):
+    env.pp.fail_corrupt_download(env.bad)
+    mylar.SEARCH_QUEUE.get_nowait()
+    assert env.pp.fail_corrupt_download(env.bad) is False     # the next folder scan finds the same file
+    assert mylar.SEARCH_QUEUE.empty()
+
+
+@pytest.mark.unit
+def test_without_automatic_handling_the_issue_is_left_failed(env):
+    mylar.CONFIG.FAILED_AUTO = False
+    assert env.pp.fail_corrupt_download(env.bad) is True
+    assert _status(env) == 'Failed' and mylar.SEARCH_QUEUE.empty()
+
+
+@pytest.mark.unit
+def test_nothing_happens_with_failed_handling_off(env):
+    mylar.CONFIG.FAILED_DOWNLOAD_HANDLING = False
+    assert env.pp.fail_corrupt_download(env.bad) is False
+    assert _status(env) == 'Snatched'
+
+
+@pytest.mark.unit
+def test_unrelated_file_is_not_matched(env):
+    other = env.process / 'Saga 001 (2012)' / 'Saga 001 (2012).cbz'
+    other.parent.mkdir()
+    other.write_bytes(b'\0')
+    assert env.pp.fail_corrupt_download(str(other)) is False
+    assert _status(env) == 'Snatched'
+
+
+@pytest.mark.unit
+def test_download_that_is_no_longer_snatched_is_not_matched(env):
+    env.db.action("UPDATE snatched SET Status='Post-Processed'")
+    assert env.pp.fail_corrupt_download(env.bad) is False
+    assert _status(env) == 'Snatched'
+
+
+@pytest.mark.unit
+def test_file_directly_in_the_process_folder_matches_on_its_name(env):
+    loose = env.process / os.path.basename(env.bad)
+    os.rename(env.bad, loose)
+    assert env.pp.fail_corrupt_download(str(loose)) is True
+
+
+# -- downloadFailed API (eg. MacNZB reporting a failed par2 repair) --------------------------------------
+
+def _api_report(env, **kwargs):
+    import json
+    from mylar import api
+    a = api.Api()
+    a._downloadFailed(**kwargs)
+    return json.loads(a.data)
+
+
+@pytest.mark.unit
+def test_api_failed_download_is_failed_and_searched_again(env):
+    reply = _api_report(env, nzb_name='Deadpool Vol. 3 032 (2011) (Digital) (GKing-Empire)', status='failed',
+                        message='Repair failed: 50 more recovery blocks are needed than were posted.')
+    assert reply == {'success': True, 'data': {'handled': True, 'reason': 'Marked as failed', 'issueid': '460311'}}
+    assert _status(env) == 'Wanted'
+    assert mylar.SEARCH_QUEUE.get_nowait() == {'issueid': '460311', 'comicid': '71'}
+
+
+@pytest.mark.unit
+def test_api_matches_on_the_folder_name_too(env):
+    reply = _api_report(env, nzb_name='something-obfuscated', nzb_folder='/x/Incomplete/Deadpool Vol. 3 032 (2011) (Digital) (GKing-Empire)/')
+    assert reply['data']['handled'] is True
+
+
+@pytest.mark.unit
+def test_api_reporting_twice_only_fails_once(env):
+    _api_report(env, nzb_name='Deadpool Vol. 3 032 (2011) (Digital) (GKing-Empire)')
+    mylar.SEARCH_QUEUE.get_nowait()
+    reply = _api_report(env, nzb_name='Deadpool Vol. 3 032 (2011) (Digital) (GKing-Empire)')
+    assert reply['data']['handled'] is False and mylar.SEARCH_QUEUE.empty()
+
+
+@pytest.mark.unit
+def test_api_unknown_download_is_not_handled(env):
+    reply = _api_report(env, nzb_name='Saga 001 (2012)')
+    assert reply['data'] == {'handled': False, 'reason': 'No Snatched download matches that name', 'issueid': None}
+    assert _status(env) == 'Snatched'
+
+
+@pytest.mark.unit
+def test_api_incomplete_download_in_the_check_folder_is_left_for_the_scan(env):
+    mylar.CONFIG.CHECK_FOLDER = str(env.process)
+    reply = _api_report(env, nzb_name='Deadpool Vol. 3 032 (2011) (Digital) (GKing-Empire)', status='incomplete',
+                        nzb_folder=os.path.dirname(env.bad))
+    assert reply['data']['handled'] is False and _status(env) == 'Snatched'
+
+
+@pytest.mark.unit
+def test_api_incomplete_download_held_back_by_the_client_is_failed(env):
+    mylar.CONFIG.CHECK_FOLDER = str(env.process)
+    reply = _api_report(env, nzb_name='Deadpool Vol. 3 032 (2011) (Digital) (GKing-Empire)', status='incomplete',
+                        nzb_folder='/elsewhere/Incomplete/Deadpool Vol. 3 032 (2011) (Digital) (GKing-Empire)')
+    assert reply['data']['handled'] is True
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('kwargs, error', [
+    ({}, 'Missing parameter: nzb_name'),
+    ({'nzb_name': 'x', 'status': 'completed'}, 'Unknown status: completed (expected failed or incomplete)'),
+])
+def test_api_rejects_bad_requests(env, kwargs, error):
+    assert _api_report(env, **kwargs)['error']['message'] == error
+
+
+@pytest.mark.unit
+def test_api_does_nothing_with_failed_handling_off(env):
+    mylar.CONFIG.FAILED_DOWNLOAD_HANDLING = False
+    reply = _api_report(env, nzb_name='Deadpool Vol. 3 032 (2011) (Digital) (GKing-Empire)')
+    assert reply['data']['handled'] is False and _status(env) == 'Snatched'

@@ -64,6 +64,72 @@ def is_meta_cache_dir(path):
     return (os.path.basename(path).startswith('mylar_')
             and os.path.dirname(path) == os.path.realpath(mylar.CONFIG.CACHE_DIR))
 
+def download_key(name):
+    """A download name as Mylar stores it in nzblog.AltNZBName - eg. 'Deadpool Vol. 3 032 (2011) (Digital)'
+    -> 'DeadpoolVol.30322011Digital' (spaces and brackets dropped), lower-cased for comparing."""
+    return re.sub(r'[\s\(\)\[\]]', '', name or '').lower()
+
+
+def _snatched_download_matching(keys):
+    """The nzblog entry of a still-Snatched download whose name matches one of keys (see download_key),
+    skipping downloads already recorded as failed."""
+    keys = set(keys) - {''}
+    if not keys:
+        return None
+    myDB = db.DBConnection()
+    rows = myDB.select("SELECT n.IssueID, n.NZBName, n.AltNZBName, n.PROVIDER, n.ID, n.OneOff, s.ComicID FROM nzblog n"
+                       " JOIN snatched s ON s.IssueID = n.IssueID AND s.Provider = n.PROVIDER"
+                       " WHERE s.Status = 'Snatched' AND n.ID IS NOT NULL AND n.ID != ''"
+                       " AND NOT EXISTS (SELECT 1 FROM failed f WHERE f.ID = n.ID AND f.Provider = n.PROVIDER AND f.Status = 'Failed')")
+    for row in rows or []:
+        if download_key(row['AltNZBName']) in keys or download_key(row['NZBName']) in keys:
+            return row
+    return None
+
+
+def find_snatched_download(path, root=None):
+    """The nzblog entry of the still-Snatched download that the file at path (inside the folder root) came
+    from, matched on the names of the file and the folders it is in. None when nothing matches, or when
+    that download has already been marked as failed."""
+    rel = os.path.relpath(path, root) if root else os.path.basename(path)
+    parts = [p for p in rel.split(os.sep) if p not in ('', os.curdir, os.pardir)]
+    if not parts:
+        return None
+    names = [os.path.splitext(parts[-1])[0]] + parts[:-1]
+    return _snatched_download_matching(download_key(n) for n in names)
+
+
+def find_snatched_download_by_name(name):
+    """The nzblog entry of the still-Snatched download called name (eg. a download client's job name)."""
+    if not name:
+        return None
+    return _snatched_download_matching([download_key(name), download_key(os.path.splitext(name)[0])])
+
+
+def fail_snatched_download(row, reason):
+    """Mark a snatched download (an entry from find_snatched_download*) as failed, so that result is never
+    grabbed again, and - with automatic failed handling on - search for the issue again. Returns the IssueID."""
+    from mylar import Failed
+    issueid, comicid = row['IssueID'], row['ComicID']
+    logger.info('[FAILED-DOWNLOAD] %s - marking the %s download %s (IssueID %s) as failed.'
+                % (reason, row['PROVIDER'], row['NZBName'], issueid))
+    oneoffinfo = None
+    if row['OneOff']:
+        oneoffinfo = {'ComicName': row['NZBName'], 'IssueNumber': None}
+    Failed.FailedProcessor(nzb_name=row['NZBName'] or row['AltNZBName'] or '', id=row['ID'], issueid=issueid, comicid=comicid,
+                           prov=row['PROVIDER'], oneoffinfo=oneoffinfo).markFailed()
+
+    if mylar.CONFIG.FAILED_AUTO and not row['OneOff']:
+        myDB = db.DBConnection()
+        table = 'issues'
+        if myDB.selectone('SELECT 1 FROM issues WHERE IssueID=?', [issueid]).fetchone() is None:
+            table = 'annuals'
+        myDB.action("UPDATE %s SET Status='Wanted' WHERE IssueID=? AND Status='Failed'" % table, [issueid])
+        logger.info('[FAILED-DOWNLOAD] Searching for IssueID %s again, ignoring the failed result.' % issueid)
+        mylar.SEARCH_QUEUE.put({'issueid': issueid, 'comicid': comicid})
+    return issueid
+
+
 class _ResultQueue(object):
     """Wraps the caller's queue and records whether a result has been put on it."""
 
@@ -206,6 +272,25 @@ class PostProcessor(object):
         """
 #        logger.log(message, level)
         self.log += message + '\n'
+
+    def fail_corrupt_download(self, path):
+        """A file in the folder being scanned is corrupt (eg. a usenet download missing articles, that the
+        client still reported as complete). If it's a download Mylar snatched, mark it as failed - so that
+        result is never grabbed again - and, with automatic failed handling on, search for the issue again.
+        Otherwise the issue would stay 'Snatched' forever. Returns True if the download was marked failed."""
+        if not mylar.CONFIG.FAILED_DOWNLOAD_HANDLING:
+            return False
+        try:
+            row = find_snatched_download(path, self.nzb_folder if self.nzb_folder and os.path.isdir(self.nzb_folder) else None)
+        except Exception as e:
+            logger.warn('[FAILED-DOWNLOAD] Unable to look up the download %s came from: %s' % (path, e))
+            return False
+        if row is None:
+            logger.fdebug('[FAILED-DOWNLOAD] %s does not match a download that is still marked as Snatched.' % path)
+            return False
+
+        fail_snatched_download(row, '%s is corrupt' % os.path.basename(path))
+        return True
 
     def _run_pre_scripts(self, nzb_name, nzb_folder, seriesmetadata, filename, file_path):
         """
@@ -634,6 +719,7 @@ class PostProcessor(object):
                         condition_check = helpers.check_file_condition(full_filename)
                         if condition_check['status'] is False:
                             logger.warn(f"CRC Check: File {full_filename} failed condition check ({condition_check['quality']}).  Ignoring file.")
+                            self.fail_corrupt_download(full_filename)
                             continue
                     else:
                         logger.warn(f"Could not find file {full_filename}.  Skipping condition check.")

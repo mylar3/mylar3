@@ -35,12 +35,17 @@ import datetime
 cmd_list = ['getIndex', 'getComic', 'getUpcoming', 'getWanted', 'getHistory',
             'getLogs', 'getAPI', 'clearLogs','findComic', 'addComic', 'delComic',
             'pauseComic', 'resumeComic', 'refreshComic', 'addIssue', 'recheckFiles',
-            'queueIssue', 'unqueueIssue', 'forceSearch', 'forceProcess', 'changeStatus',
+            'queueIssue', 'unqueueIssue', 'forceSearch', 'forceProcess', 'downloadFailed', 'changeStatus',
             'getVersion', 'checkGithub','shutdown', 'restart', 'update', 'changeBookType',
             'getComicInfo', 'getIssueInfo', 'getArt', 'downloadIssue', 'regenerateCovers',
             'refreshSeriesjson', 'seriesjsonListing', 'checkGlobalMessages',
             'listProviders', 'changeProvider', 'addProvider', 'delProvider',
             'downloadNZB', 'getReadList', 'getStoryArc', 'addStoryArc', 'listAnnualSeries']
+
+def _path_is_within(path, folder):
+    path, folder = os.path.realpath(path), os.path.realpath(folder)
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
 
 class Api(object):
 
@@ -942,6 +947,45 @@ class Api(object):
             self.data = fp.post_process(self.nzb_name, self.nzb_folder, failed=failed, apc_version=kwargs['apc_version'], comicrn_version=kwargs['comicrn_version'])
             self.comicrn = True
         return
+
+    def _downloadFailed(self, **kwargs):
+        """A download client reports that a download failed (eg. its par2 repair failed), for clients that
+        Mylar can't ask itself - such as a blackhole client running a script once each job ends.
+        Params: nzb_name (the client's name for the download), nzb_folder (where its files are, optional),
+        status ('failed' - the default - or 'incomplete'), message (optional, for the log).
+        The still-Snatched download with that name is marked as failed, so it's never grabbed again, and
+        with automatic failed handling on the issue is searched for again."""
+        nzb_name = (kwargs.get('nzb_name') or '').strip()
+        if not nzb_name:
+            self.data = self._failureResponse('Missing parameter: nzb_name')
+            return
+        nzb_folder = kwargs.get('nzb_folder') or None
+        status = (kwargs.get('status') or 'failed').strip().lower()
+        if status not in ('failed', 'incomplete'):
+            self.data = self._failureResponse('Unknown status: %s (expected failed or incomplete)' % status)
+            return
+        message = kwargs.get('message') or ''
+
+        def result(handled, reason, issueid=None):
+            self.data = self._successResponse({'handled': handled, 'reason': reason, 'issueid': issueid})
+
+        if not mylar.CONFIG.FAILED_DOWNLOAD_HANDLING:
+            logger.info('[API-downloadFailed] %s reported as %s, but Failed Download Handling is disabled - ignoring it.' % (nzb_name, status))
+            return result(False, 'Failed Download Handling is disabled')
+        if status == 'incomplete' and nzb_folder and mylar.CONFIG.CHECK_FOLDER and _path_is_within(nzb_folder, mylar.CONFIG.CHECK_FOLDER):
+            # some articles were missing, but the files were still handed over - the folder monitor checks
+            # each file and fails the download only if a file really is damaged
+            return result(False, 'Left for the folder monitor to check the files')
+
+        row = mylar.PostProcessor.find_snatched_download_by_name(nzb_name)
+        if row is None and nzb_folder:
+            row = mylar.PostProcessor.find_snatched_download_by_name(os.path.basename(os.path.normpath(nzb_folder)))
+        if row is None:
+            logger.info('[API-downloadFailed] %s reported as %s, but it does not match a download that is still Snatched.' % (nzb_name, status))
+            return result(False, 'No Snatched download matches that name')
+        reason = '%s reported as %s by the download client%s' % (nzb_name, status, (' (%s)' % message) if message else '')
+        issueid = mylar.PostProcessor.fail_snatched_download(row, reason)
+        return result(True, 'Marked as failed', issueid)
 
     def _getVersion(self, **kwargs):
         self.data = self._successResponse({
