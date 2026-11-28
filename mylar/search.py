@@ -1330,7 +1330,7 @@ def verification(verified_matches, is_info):
             #logger.fdebug('verified: %s' % (verified,))
             if verified['downloadit']:
                 try:
-                    if verified['chkit']:
+                    if verified.get('chkit'):   # only 32P results carry it
                         helpers.checkthe_id(is_info['ComicID'], verified['chkit'])
                 except Exception as e:
                     logger.warn('[SEARCH] Unable to record matched id for ComicID %s: %s' % (is_info.get('ComicID'), e))

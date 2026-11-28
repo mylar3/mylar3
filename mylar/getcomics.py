@@ -1648,7 +1648,7 @@ class GC(object):
             #logger.fdebug('year range: %s' % year)
 
         if year is not None:
-            title = re.sub(year, '', title).strip()
+            title = re.sub(re.escape(year), '', title).strip()
             title = re.sub(r'\(\)', '', title).strip()
 
         issfind_st = title.find('#')
@@ -1791,8 +1791,8 @@ class GC(object):
                     series = '%s'.strip() % (title[:f_iss-1])
                     #logger.fdebug('changed_title: %s' % series)
             #logger.fdebug('title: %s' % title)
-            issues = r'%s' % issues
-            title = re.sub(issues, '', title).strip()
+            issues = '%s' % issues   # later code expects a string (None -> 'None')
+            title = re.sub(re.escape(issues), '', title).strip()
             # kill any brackets in the issue line here.
             #logger.fdebug('issues-before: %s' % issues)
             issues = re.sub(r'[\(\)\[\]]', '', issues).strip()
@@ -1804,7 +1804,7 @@ class GC(object):
 
             crap = re.findall(r"\(.*?\)", title)
             for c in crap:
-                title = re.sub(c, '', title).strip()
+                title = title.replace(c, '').strip()
             if crap:
                 title= re.sub(r'[\(\)\[\]]', '', title).strip()
 
@@ -1852,7 +1852,7 @@ class GC(object):
             #logger.fdebug('final title: %s' % (title))
 
             if volume_label:
-                series = re.sub(volume_label, '', series, flags=re.I).strip()
+                series = re.sub(re.escape(volume_label), '', series, flags=re.I).strip()
                 volume_label = re.sub('[^0-9]', '', volume_label).strip()
 
             if tpb and gc_booktype is None:
