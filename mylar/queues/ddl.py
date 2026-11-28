@@ -18,6 +18,10 @@ from mylar.downloaders import mediafire, mega, pixeldrain
 MAX_WORKERS = 5
 # how long a worker waits before looking again when every queued item's host is already busy
 HOST_BUSY_WAIT = 5
+# record id -> link types that already failed. Shared by the DDL workers and the JD2 monitor, which
+# hand items to each other - with a list each, neither saw the other's failures and an item could
+# bounce between two dead hosts forever.
+LINK_TYPE_FAILURES = {}
 
 
 def host_group(item):
@@ -62,9 +66,8 @@ def ddl_downloader(queue):
     """Run DDL_CONCURRENCY workers on the queue (at most one per host at a time) until 'exit'."""
     stop = threading.Event()
     slots = HostSlots()
-    link_type_failure = {}
     count = worker_count()
-    workers = [threading.Thread(target=ddl_worker, args=(queue, stop, slots, link_type_failure),
+    workers = [threading.Thread(target=ddl_worker, args=(queue, stop, slots, LINK_TYPE_FAILURES),
                                 name='DDL-WORKER-%s' % (n + 1), daemon=True) for n in range(count)]
     for worker in workers:
         worker.start()

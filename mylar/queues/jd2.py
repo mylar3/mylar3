@@ -19,7 +19,7 @@ from .. import logger
 from mylar import db, getcomics
 from mylar.downloaders import pixeldrain
 from mylar.downloaders.jdownloader2 import JDownloader2, downloaded_files, format_job_id, local_package_path, package_folder
-from mylar.queues.ddl import queue_builtin, retry_next_link
+from mylar.queues.ddl import LINK_TYPE_FAILURES, queue_builtin, retry_next_link
 
 POLL_INTERVAL = 15
 # how long a job may be absent from JD2 (eg. auto-removed after finishing) before deciding it failed
@@ -47,7 +47,7 @@ class JD2Monitor(object):
         self.progress = {}        # job_id -> (bytesLoaded, last change)
         self.first_seen = {}      # job_id -> when monitoring started
         self.missing_since = {}   # job_id -> when it was first not found
-        self.link_type_failure = {}  # record id -> link types that already failed
+        self.link_type_failure = LINK_TYPE_FAILURES  # record id -> link types that already failed (shared with the DDL queue)
         self.rate_limit_checked = set()  # job ids already checked for another host after a 429
 
     def get_client(self):

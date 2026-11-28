@@ -327,3 +327,25 @@ def test_jd2_repopulate_skips_rows_owned_by_the_builtin_downloader(handoff_db, m
     monkeypatch.setattr(monitor, 'track', lambda job, **kw: tracked.append(job['id']), raising=False)
     monitor.repopulate()
     assert tracked == ['pixel']
+
+
+@pytest.mark.unit
+def test_failures_are_shared_with_the_jd2_monitor(env, monkeypatch):
+    # GC-Main fails in the DDL queue -> GC-Mega is handed to JD2 and fails there. JD2's retry must
+    # know GC-Main already failed too, or the item bounces between the two dead hosts forever.
+    from mylar.queues import jd2
+    monkeypatch.setattr(ddl, 'LINK_TYPE_FAILURES', {})
+    monkeypatch.setattr(jd2, 'LINK_TYPE_FAILURES', ddl.LINK_TYPE_FAILURES)
+    monkeypatch.setattr(ddl, 'run_downloader', lambda it: {'success': False, 'filename': None, 'path': None, 'link_type_failure': 'GC-Main'})
+    monkeypatch.setattr(ddl.getcomics, 'GC', lambda **kw: types.SimpleNamespace(
+        parse_downloadresults=lambda *a: env.parse.append(list(a[4])) or {'success': True}))
+    ddl.process_ddl_item(item(link_type='GC-Main'), env.db, ddl.LINK_TYPE_FAILURES)
+
+    monitor = jd2.JD2Monitor(queue.Queue())
+    assert monitor.link_type_failure is ddl.LINK_TYPE_FAILURES
+    jd2_retries = []
+    monkeypatch.setattr(jd2, 'retry_next_link', lambda it, failed, mark_failed=True: jd2_retries.append(list(failed)) or True)
+    monitor.failed(None, item(link_type='GC-Mega'), 'link offline')
+    assert env.parse == [['GC-Main']]
+    assert jd2_retries == [['GC-Main', 'GC-Mega']]
+

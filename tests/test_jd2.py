@@ -238,6 +238,7 @@ def monitor(cfg, monkeypatch):
     monkeypatch.setattr(mylar, 'DDL_QUEUE', queue.Queue(), raising=False)
     monkeypatch.setattr(mylar, 'PP_QUEUE', queue.Queue(), raising=False)
     retries = []
+    jd2_queue.LINK_TYPE_FAILURES.clear()   # shared with the DDL queue - start each test clean
     m = jd2_queue.JD2Monitor(queue.Queue())
     m.next_host_available = True
 
