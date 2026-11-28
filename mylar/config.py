@@ -45,7 +45,7 @@ _CONFIG_DEFINITIONS = OrderedDict({
     'LAUNCH_BROWSER' : (bool, 'General', False),
     'WANTED_TAB_OFF': (bool, 'General', False),
     'ENABLE_RSS': (bool, 'General', False),
-    'SEARCH_DELAY' : (int, 'General', 1),
+    'SEARCH_DELAY' : (int, 'General', 30),   # seconds between queries to the same provider (minutes before config v20)
     'GRABBAG_DIR': (str, 'General', None),
     'HIGHCOUNT': (int, 'General', 0),
     'MAINTAINSERIESFOLDER': (bool, 'General', False),
@@ -526,7 +526,7 @@ class Config(object):
                 count = 0
 
             #this is the current version at this particular point in time.
-            self.newconfig = 19
+            self.newconfig = 20
 
             OLDCONFIG_VERSION = 0
             if count == 0:
@@ -948,6 +948,17 @@ class Config(object):
             logger.info('Ensuring release provider is set to TalkHard')
             self.RELEASE_PROVIDER_URL = 'https://talkhard.notaninja.party'
             config.set('Release Provider', 'release_provider_url', self.RELEASE_PROVIDER_URL)
+
+        if self.CONFIG_VERSION < 20:
+            # search_delay used to be in minutes; it's now in seconds.
+            if config.has_option('General', 'search_delay'):
+                try:
+                    old_delay = int(self.SEARCH_DELAY)
+                except (TypeError, ValueError):
+                    old_delay = 1
+                self.SEARCH_DELAY = max(old_delay, 1) * 60
+                logger.info('Converting search delay from %s minute(s) to %s seconds' % (old_delay, self.SEARCH_DELAY))
+                config.set('General', 'search_delay', str(self.SEARCH_DELAY))
 
              
         logger.info('Configuration upgraded to version %s' % self.newconfig)
@@ -1402,9 +1413,9 @@ class Config(object):
             logger.fdebug('Search interval too low. Resetting to 6 hour minimum')
             self.SEARCH_INTERVAL = 360
 
-        if self.SEARCH_DELAY < 1:
-            logger.fdebug("Minimum search delay set for 1 minute to avoid hammering.")
-            self.SEARCH_DELAY = 1
+        if self.SEARCH_DELAY < 30:
+            logger.fdebug("Minimum search delay set to 30 seconds to avoid hammering.")
+            self.SEARCH_DELAY = 30
 
         if self.RSS_CHECKINTERVAL < 20:
             logger.fdebug("Minimum RSS Interval Check delay set for 20 minutes to avoid hammering.")

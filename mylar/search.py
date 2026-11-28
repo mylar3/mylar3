@@ -4216,7 +4216,7 @@ def check_the_search_delay(manual=False):
     ):
         pause_the_search = 30  # in seconds
     elif str(mylar.CONFIG.SEARCH_DELAY).isdigit() and manual is False:
-        pause_the_search = int(mylar.CONFIG.SEARCH_DELAY) * 60
+        pause_the_search = max(int(mylar.CONFIG.SEARCH_DELAY), 30)  # in seconds
     else:
         logger.warn(
             'Check Search Delay - invalid numerical given.'
