@@ -35,8 +35,32 @@ def _patch_language_lookup():
     utils.get_language_from_iso = get_language_from_iso
 
 
+def _patch_rar_directory_entries():
+    # ComicTagger 1.6.0b10: RarArchiver.get_filename_list() only drops entries
+    # whose file_size is 0. Some old (RAR 1.5-era) archives store directory
+    # entries with a bogus non-zero size, so the directory is listed as a file,
+    # read_file() fails on it, and the whole cbr -> cbz export is aborted.
+    from comicapi.archivers import rar
+
+    original = rar.RarArchiver.get_filename_list
+
+    def get_filename_list(self):
+        names = original(self)
+        rarc = self.get_rar_obj() if names else None
+        if rarc is None:
+            return names
+        dirs = {item.filename for item in rarc.infolist() if item.is_dir()}
+        if dirs:
+            names = [n for n in names if n not in dirs]
+            self._filename_list = names
+        return names
+
+    rar.RarArchiver.get_filename_list = get_filename_list
+
+
 def main():
     _patch_language_lookup()
+    _patch_rar_directory_entries()
     from comictaggerlib.main import main as ct_main
     ct_main()
 

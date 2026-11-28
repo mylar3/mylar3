@@ -1128,7 +1128,9 @@ class PostProcessor(object):
                                 temploc = re.sub(r'[\#\']', '', temploc)
                                 #logger.fdebug('temploc: %s' % temploc)
                             else:
-                                if any([cs['WatchValues']['Type'] == 'TPB', cs['WatchValues']['Type'] == 'GN', cs['WatchValues']['Type'] == 'HC', cs['WatchValues']['Type'] == 'One-Shot']):
+                                # a series with a single issue (eg. a one-shot ComicVine lists as a regular 'Print' series)
+                                # is often released without an issue number - it can only be #1.
+                                if any([cs['WatchValues']['Type'] == 'TPB', cs['WatchValues']['Type'] == 'GN', cs['WatchValues']['Type'] == 'HC', cs['WatchValues']['Type'] == 'One-Shot', cs['WatchValues']['Total'] == 1]):
                                    temploc = '1'
                                 else:
                                    temploc = None

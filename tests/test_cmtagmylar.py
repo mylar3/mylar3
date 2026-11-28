@@ -344,3 +344,36 @@ def test_run_unreadable_archive_reports_file_not_found(ct_env):
         fh.write(b'definitely not an archive')
 
     assert cmtagmylar.run(str(src), issueid='1', filename=f) == 'file not found||Junk 001 (2020).cbr'
+
+
+@needs_ct
+def test_launcher_drops_rar_directory_entries_with_bogus_size(monkeypatch):
+    # Old RAR 1.5 archives can store a directory entry with a non-zero size; CT 1.6.0b10
+    # then lists it as a page, fails to read it and aborts the whole cbr -> cbz export.
+    from comicapi.archivers import rar
+
+    class Info:
+        def __init__(self, name, size, is_dir=False):
+            self.filename, self.file_size, self._dir = name, size, is_dir
+
+        def is_dir(self):
+            return self._dir
+
+    infos = [Info('Annual 03/', 21286166, True), Info('Annual 03/01.jpg', 100), Info('Annual 03/02.jpg', 200)]
+    rarc = types.SimpleNamespace(infolist=lambda: infos)
+    monkeypatch.setattr(rar.RarArchiver, 'get_filename_list',
+                        lambda self: [i.filename for i in infos if i.file_size != 0])
+    monkeypatch.setattr(rar.RarArchiver, 'get_rar_obj', lambda self: rarc)
+
+    spec = importlib.util.spec_from_file_location('mylar_ct_launcher', os.path.join(PROG_DIR, 'comictagger.py'))
+    launcher = importlib.util.module_from_spec(spec)
+    saved_path = list(sys.path)
+    try:
+        spec.loader.exec_module(launcher)
+    finally:
+        sys.path[:] = saved_path
+    launcher._patch_rar_directory_entries()
+
+    archiver = rar.RarArchiver.__new__(rar.RarArchiver)
+    archiver._filename_list = []
+    assert archiver.get_filename_list() == ['Annual 03/01.jpg', 'Annual 03/02.jpg']
