@@ -35,3 +35,5 @@ mylar.db-shm
 mylar.db-wal
 .mylar_maintenance.db
 backup/
+# saved provider sessions/cookies (eg. .gc_cookies.dat) - never commit
+.secure/
