@@ -252,6 +252,71 @@ BACKENDSTATUS_WS = 'up'
 BACKENDSTATUS_CV = 'up'
 PROVIDER_STATUS = {}
 
+IMPRINTS_URL = 'https://mylarcomics.github.io/publisher_imprints/imprints.json'
+IMPRINTS_MAX_AGE = 24 * 3600
+
+
+def _valid_imprints(data):
+    return isinstance(data, dict) and isinstance(data.get('publishers'), list)
+
+
+def _fetch_imprints(pub_path):
+    """Download the publisher -> imprint listing and save it to pub_path. Returns it, or None."""
+    try:
+        req_pub = requests.get(IMPRINTS_URL, verify=True, timeout=30)
+        req_pub.raise_for_status()
+        data = req_pub.json()
+    except (requests.exceptions.RequestException, ValueError) as e:
+        logger.warn('[IMPRINT_LOADS] Unable to retrieve publisher imprints listing at this time. Error: %s' % e)
+        return None
+    if not _valid_imprints(data):
+        logger.warn('[IMPRINT_LOADS] Retrieved publisher imprints listing is not in the expected format - ignoring it.')
+        return None
+    try:
+        with open(pub_path, 'w', encoding='utf-8') as outfile:
+            json.dump(data, outfile, indent=4, ensure_ascii=False)
+    except OSError as e:
+        logger.warn('[IMPRINT_LOADS] Unable to write imprints.json to %s (using it for this run only). Error: %s' % (pub_path, e))
+    else:
+        logger.fdebug('Successfully written imprints.json file to %s' % pub_path)
+    return data
+
+
+def _read_imprints(pub_path):
+    try:
+        with open(pub_path, encoding='utf-8') as json_file:
+            data = json.load(json_file)
+    except (OSError, ValueError) as e:
+        logger.warn('[IMPRINT_LOADS] Unable to read publisher imprint file %s: %s' % (pub_path, e))
+        return None
+    return data if _valid_imprints(data) else None
+
+
+def load_publisher_imprints(pub_path):
+    """Return the publisher -> imprint listing, refreshing the local copy when it is missing, empty,
+    unreadable or older than a day. A stale local copy is still used when the refresh fails.
+    Returns None when no listing is available at all."""
+    try:
+        age = time.time() - os.path.getmtime(pub_path)   # when the listing was last written
+        size = os.path.getsize(pub_path)
+    except OSError:
+        age, size = None, 0
+
+    if size == 0:
+        logger.info('[IMPRINT_LOADS] No data for publisher imprints locally. Retrieving up-to-date listing')
+        return _fetch_imprints(pub_path)
+    if age > IMPRINTS_MAX_AGE:
+        logger.info('[IMPRINT_LOADS] Publisher imprint listing found, but possibly stale ( > 24hrs). Retrieving up-to-date listing')
+        data = _fetch_imprints(pub_path)
+        if data is not None:
+            return data
+    logger.info('[IMPRINT_LOADS] Loading Publisher imprints data from local file.')
+    data = _read_imprints(pub_path)
+    if data is None and age <= IMPRINTS_MAX_AGE:
+        logger.info('[IMPRINT_LOADS] Local publisher imprint file is unusable. Retrieving up-to-date listing')
+        data = _fetch_imprints(pub_path)
+    return data
+
 
 def initialize(config_file):
     with INIT_LOCK:
@@ -381,38 +446,7 @@ def initialize(config_file):
 
         #load in the imprint json here.
         try:
-            pub_path = os.path.join(mylar.CONFIG.CACHE_DIR, 'imprints.json')
-            if os.path.exists(pub_path):
-                if os.path.getsize(pub_path) > 0:
-                    filetime = max(os.path.getctime(pub_path), os.path.getmtime(pub_path))
-                    pub_diff = ((time.time() - filetime) / 3600)
-                    if pub_diff > 24:
-                        logger.info('[IMPRINT_LOADS] Publisher imprint listing found, but possibly stale ( > 24hrs). Retrieving up-to-date listing')
-                        req_pub = requests.get('https://mylarcomics.github.io/publisher_imprints/imprints.json', verify=True)
-                        try:
-                            json_pub = req_pub.json()
-                            with open(pub_path, 'w', encoding='utf-8') as outfile:
-                                json.dump(json_pub, outfile, indent=4, ensure_ascii=False)
-                        except (OSError, json.JSONDecodeError, requests.exceptions.RequestException) as e:
-                            logger.warn('[IMPRINT_LOADS] Unable to retrieve publisher imprints listing at this time. Error: %s' % e)
-                        except Exception as e:
-                            logger.error('Unable to write imprints.json to %s. Error returned: %s' % (pub_path, e))
-                        else:
-                            logger.fdebug('Successfully written imprints.json file to %s' % pub_path)
-                    
-                    logger.info('[IMPRINT_LOADS] Loading Publisher imprints data from local file.')
-                    try:
-                        with open(pub_path) as json_file:
-                            PUBLISHER_IMPRINTS = json.load(json_file)
-                    except (OSError, json.JSONDecodeError) as e:
-                        logger.error('Error reading publisher imprint file - %s. Going to retrieve a new listing...' % e)
-                    except Exception as e:
-                        logger.error('General error attempting to read file - %s. Going to retrieve a new listing...' % e)
-                else:
-                    logger.error('Error reading publisher imprint file - invalid filesize. Going to retrieve a new listing...')
-            else:
-                logger.info('[IMPRINT_LOADS] No data for publisher imprints locally. Retrieving up-to-date listing')
-
+            PUBLISHER_IMPRINTS = load_publisher_imprints(os.path.join(mylar.CONFIG.CACHE_DIR, 'imprints.json'))
         except Exception as e:
             logger.warn('[IMPRINT_LOADS] Unable to load publisher -> imprint file. Error: %s' % e)
             PUBLISHER_IMPRINTS = None
