@@ -173,3 +173,91 @@ def test_api_does_nothing_with_failed_handling_off(env):
     mylar.CONFIG.FAILED_DOWNLOAD_HANDLING = False
     reply = _api_report(env, nzb_name='Deadpool Vol. 3 032 (2011) (Digital) (GKing-Empire)')
     assert reply['data']['handled'] is False and _status(env) == 'Snatched'
+
+
+# -- retrying a failed blackhole download once with the same NZB -------------------------------------------
+
+DEADPOOL = 'Deadpool Vol. 3 032 (2011) (Digital) (GKing-Empire)'
+
+
+@pytest.fixture
+def retry(env, monkeypatch, tmp_path):
+    from mylar import retry_download
+    blackhole = tmp_path / 'nzbs'
+    blackhole.mkdir()
+    monkeypatch.setattr(mylar, 'USE_BLACKHOLE', True)
+    mylar.CONFIG.BLACKHOLE_DIR = str(blackhole)
+    mylar.CONFIG.CACHE_DIR = str(tmp_path / 'cache')
+    mylar.CONFIG.CHECK_FOLDER = str(env.process)
+    sent = tmp_path / 'Deadpool.32.(2014).nzb'
+    sent.write_text('<nzb/>')
+    assert retry_download.keep_sent_nzb(str(sent), sent.name, 'abc123')
+    env.blackhole = blackhole
+    env.failed_folder = tmp_path / 'process-failed'
+    return env
+
+
+def _failed_rows(env):
+    return [tuple(r) for r in env.db.select('SELECT ID, Provider, Status FROM failed')]
+
+
+@pytest.mark.unit
+def test_first_corrupt_download_is_sent_again_and_set_aside(retry):
+    assert retry.pp.fail_corrupt_download(retry.bad) is True
+    assert os.listdir(retry.blackhole) == ['Deadpool.32.(2014).nzb']
+    assert _status(retry) == 'Snatched' and mylar.SEARCH_QUEUE.empty()
+    assert _failed_rows(retry) == [('abc123', 'althub', 'Retrysame')]
+    # the corrupt file is out of the process folder (and its emptied folder removed), keeping its path
+    assert not os.path.exists(retry.bad) and os.listdir(retry.process) == []
+    assert (retry.failed_folder / DEADPOOL / (DEADPOOL + '.cbr')).is_file()
+
+
+@pytest.mark.unit
+def test_second_failure_marks_the_download_failed(retry):
+    from mylar import retry_download
+    retry.pp.fail_corrupt_download(retry.bad)
+    # the retried download arrives, and is corrupt again
+    again = retry.process / DEADPOOL / (DEADPOOL + '.cbr')
+    again.parent.mkdir()
+    again.write_bytes(b'\0' * 64)
+    assert retry.pp.fail_corrupt_download(str(again)) is True
+    assert _failed_rows(retry) == [('abc123', 'althub', 'Failed')]
+    assert _status(retry) == 'Wanted'
+    assert mylar.SEARCH_QUEUE.get_nowait() == {'issueid': '460311', 'comicid': '71'}
+    assert retry_download.kept_nzb('abc123') is None
+    # both copies are kept, the second with a timestamp
+    assert len(list((retry.failed_folder / DEADPOOL).iterdir())) == 2
+
+
+@pytest.mark.unit
+def test_without_a_kept_nzb_it_is_failed_straight_away(retry):
+    from mylar import retry_download
+    retry_download.discard_kept_nzb('abc123')
+    retry.pp.fail_corrupt_download(retry.bad)
+    assert _failed_rows(retry) == [('abc123', 'althub', 'Failed')] and _status(retry) == 'Wanted'
+
+
+@pytest.mark.unit
+def test_api_retries_first_then_fails(retry):
+    first = _api_report(retry, nzb_name=DEADPOOL, status='failed')
+    assert first['data'] == {'handled': True, 'reason': 'Sent to the download client again', 'issueid': '460311'}
+    assert os.listdir(retry.blackhole) == ['Deadpool.32.(2014).nzb']
+    second = _api_report(retry, nzb_name=DEADPOOL, status='failed')
+    assert second['data']['reason'] == 'Marked as failed' and _status(retry) == 'Wanted'
+
+
+@pytest.mark.unit
+def test_api_matches_on_the_nzb_file_name(env):
+    reply = _api_report(env, nzb_name='a1b2c3-obfuscated', nzb_file='Deadpool.32.(2014).nzb')
+    assert reply['data']['handled'] is True
+
+
+@pytest.mark.unit
+def test_old_kept_nzbs_are_pruned(retry, tmp_path):
+    from mylar import retry_download
+    folder = retry_download._folder_for('abc123')
+    os.utime(folder, (0, 0))
+    other = tmp_path / 'other.nzb'
+    other.write_text('<nzb/>')
+    retry_download.keep_sent_nzb(str(other), other.name, 'zzz')
+    assert retry_download.kept_nzb('abc123') is None and retry_download.kept_nzb('zzz')

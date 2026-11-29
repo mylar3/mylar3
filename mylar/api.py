@@ -952,9 +952,11 @@ class Api(object):
         """A download client reports that a download failed (eg. its par2 repair failed), for clients that
         Mylar can't ask itself - such as a blackhole client running a script once each job ends.
         Params: nzb_name (the client's name for the download), nzb_folder (where its files are, optional),
-        status ('failed' - the default - or 'incomplete'), message (optional, for the log).
-        The still-Snatched download with that name is marked as failed, so it's never grabbed again, and
-        with automatic failed handling on the issue is searched for again."""
+        nzb_file (the name of the .nzb file the client was given, optional), status ('failed' - the default -
+        or 'incomplete'), message (optional, for the log).
+        The first time a blackhole download fails, the same NZB is sent to the client again. After that the
+        still-Snatched download with that name is marked as failed, so it's never grabbed again, and with
+        automatic failed handling on the issue is searched for again."""
         nzb_name = (kwargs.get('nzb_name') or '').strip()
         if not nzb_name:
             self.data = self._failureResponse('Missing parameter: nzb_name')
@@ -978,13 +980,18 @@ class Api(object):
             return result(False, 'Left for the folder monitor to check the files')
 
         row = mylar.PostProcessor.find_snatched_download_by_name(nzb_name)
+        if row is None and kwargs.get('nzb_file'):
+            # the name of the .nzb file the client was given - Mylar's own name for the download
+            row = mylar.PostProcessor.find_snatched_download_by_name(os.path.basename(kwargs['nzb_file']))
         if row is None and nzb_folder:
             row = mylar.PostProcessor.find_snatched_download_by_name(os.path.basename(os.path.normpath(nzb_folder)))
         if row is None:
             logger.info('[API-downloadFailed] %s reported as %s, but it does not match a download that is still Snatched.' % (nzb_name, status))
             return result(False, 'No Snatched download matches that name')
         reason = '%s reported as %s by the download client%s' % (nzb_name, status, (' (%s)' % message) if message else '')
-        issueid = mylar.PostProcessor.fail_snatched_download(row, reason)
+        issueid, retried = mylar.PostProcessor.retry_or_fail_snatched_download(row, reason)
+        if retried:
+            return result(True, 'Sent to the download client again', issueid)
         return result(True, 'Marked as failed', issueid)
 
     def _getVersion(self, **kwargs):

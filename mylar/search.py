@@ -31,6 +31,7 @@ from mylar import (
     search_filer,
     getcomics,
     downloaders,
+    retry_download,
 )
 from mylar.downloaders import external_server as exs
 from mylar.downloaders import airdcpp
@@ -3369,6 +3370,9 @@ def searcher(
     ):
         logger.fdebug('Using blackhole directory at : %s' % mylar.CONFIG.BLACKHOLE_DIR)
         if os.path.exists(mylar.CONFIG.BLACKHOLE_DIR):
+            # keep a copy, so the same download can be sent again if it fails (see retry_download)
+            if mylar.CONFIG.FAILED_DOWNLOAD_HANDLING:
+                retry_download.keep_sent_nzb(nzbpath, nzbname, nzbid)
             # copy the nzb from nzbpath to blackhole dir.
             try:
                 shutil.move(nzbpath, os.path.join(mylar.CONFIG.BLACKHOLE_DIR, nzbname))

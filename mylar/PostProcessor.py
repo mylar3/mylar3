@@ -130,6 +130,59 @@ def fail_snatched_download(row, reason):
     return issueid
 
 
+def retry_or_fail_snatched_download(row, reason):
+    """The first time a snatched download fails, send the same download to a blackhole client again (see
+    retry_download.resend); after that - or when it can't be sent again - mark it as failed with
+    fail_snatched_download. Returns (IssueID, True if it was sent again)."""
+    from mylar import retry_download
+    try:
+        if retry_download.resend(row, reason):
+            return row['IssueID'], True
+    except Exception as e:
+        logger.warn('[RETRY-DOWNLOAD] Unable to retry %s, marking it as failed instead: %s' % (row['NZBName'], e))
+    issueid = fail_snatched_download(row, reason)
+    retry_download.discard_kept_nzb(row['ID'])
+    return issueid, False
+
+
+def failed_downloads_folder():
+    """Where corrupt files are moved out of the folder monitor folder to: '<check folder>-failed' beside it."""
+    return os.path.realpath(mylar.CONFIG.CHECK_FOLDER).rstrip(os.sep) + '-failed'
+
+
+def set_aside_corrupt_file(path):
+    """Move a corrupt file that's been dealt with out of the folder monitor folder - keeping its path below that
+    folder - so it isn't checked (and failed) again on the next scan, and a retried download of the same name
+    has a clear path. Folders that are left empty are removed. Returns the new path, or None if it wasn't moved
+    (eg. a file outside the folder monitor folder)."""
+    check_folder = getattr(mylar.CONFIG, 'CHECK_FOLDER', None)
+    if not check_folder or not os.path.isdir(check_folder):
+        return None
+    root = os.path.realpath(check_folder)
+    real = os.path.realpath(path)
+    if not real.startswith(root.rstrip(os.sep) + os.sep):
+        return None
+    dest = os.path.join(failed_downloads_folder(), os.path.relpath(real, root))
+    if os.path.exists(dest):
+        stem, ext = os.path.splitext(dest)
+        dest = '%s (%s)%s' % (stem, time.strftime('%Y%m%d-%H%M%S'), ext)
+    try:
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.move(real, dest)
+    except (OSError, IOError) as e:
+        logger.warn('[FAILED-DOWNLOAD] Unable to move %s out of the folder monitor folder: %s' % (path, e))
+        return None
+    logger.info('[FAILED-DOWNLOAD] Moved the corrupt file to %s' % dest)
+    folder = os.path.dirname(real)
+    while folder != root and folder.startswith(root + os.sep):
+        try:
+            os.rmdir(folder)
+        except OSError:
+            break
+        folder = os.path.dirname(folder)
+    return dest
+
+
 class _ResultQueue(object):
     """Wraps the caller's queue and records whether a result has been put on it."""
 
@@ -275,9 +328,12 @@ class PostProcessor(object):
 
     def fail_corrupt_download(self, path):
         """A file in the folder being scanned is corrupt (eg. a usenet download missing articles, that the
-        client still reported as complete). If it's a download Mylar snatched, mark it as failed - so that
-        result is never grabbed again - and, with automatic failed handling on, search for the issue again.
-        Otherwise the issue would stay 'Snatched' forever. Returns True if the download was marked failed."""
+        client still reported as complete). If it's a download Mylar snatched, the first time it fails the same
+        download is sent to a blackhole client again (see retry_download); otherwise it's marked as failed - so
+        that result is never grabbed again - and, with automatic failed handling on, the issue is searched for
+        again. Otherwise the issue would stay 'Snatched' forever. The corrupt file is moved out of the folder
+        monitor folder (see set_aside_corrupt_file) so it isn't checked again on every scan.
+        Returns True if the download was retried or marked failed."""
         if not mylar.CONFIG.FAILED_DOWNLOAD_HANDLING:
             return False
         try:
@@ -289,7 +345,8 @@ class PostProcessor(object):
             logger.fdebug('[FAILED-DOWNLOAD] %s does not match a download that is still marked as Snatched.' % path)
             return False
 
-        fail_snatched_download(row, '%s is corrupt' % os.path.basename(path))
+        retry_or_fail_snatched_download(row, '%s is corrupt' % os.path.basename(path))
+        set_aside_corrupt_file(path)
         return True
 
     def _run_pre_scripts(self, nzb_name, nzb_folder, seriesmetadata, filename, file_path):

@@ -81,3 +81,11 @@ def test_missing_config_exits_non_zero(script, tmp_path):
 def test_missing_apikey_exits_non_zero(script, tmp_path):
     (tmp_path / 'autoProcessComics.cfg').write_text('[Mylar]\nhost=localhost\nport=8090\napikey=\n')
     assert script.main(_env('failed'), [], Opener({'success': True})) == 1
+
+
+@pytest.mark.unit
+def test_nzb_file_name_is_passed_on(script):
+    opener = Opener({'success': True, 'data': {'handled': True, 'reason': 'Sent to the download client again'}})
+    env = dict(_env('failed'), MACNZB_NZB_NAME='Deadpool.27.(2014).nzb')
+    assert script.main(env, [], opener) == 0
+    assert dict(urllib.parse.parse_qsl(opener.urls[0].split('?', 1)[1]))['nzb_file'] == 'Deadpool.27.(2014).nzb'

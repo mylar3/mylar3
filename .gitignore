@@ -37,3 +37,6 @@ mylar.db-wal
 backup/
 # saved provider sessions/cookies (eg. .gc_cookies.dat) - never commit
 .secure/
+# post-processing script settings hold the Mylar API key - never commit
+post-processing/autoProcessComics.cfg
+post-processing/*/autoProcessComics.cfg

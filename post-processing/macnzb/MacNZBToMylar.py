@@ -8,11 +8,13 @@ details as environment variables (and as the arguments <directory> <name> <statu
     MACNZB_NAME       the job name, eg. "Deadpool 027 (2014) (Digital) (Nahga-Empire)"
     MACNZB_DIRECTORY  where the job's files are
     MACNZB_MESSAGE    why it failed (may be empty)
+    MACNZB_NZB_NAME   the name of the .nzb file it was given - Mylar's own name for the download
 
 Completed jobs need nothing from this script - Mylar's folder monitor picks them up from the folder MacNZB
-moves them to. For a failed (or incomplete) job it calls Mylar's downloadFailed API, which marks the
-download as failed so that result is never grabbed again and, with automatic failed download handling on,
-searches for the issue again.
+moves them to. For a failed (or incomplete) job it calls Mylar's downloadFailed API. The first time a
+download fails Mylar puts the same NZB back in the blackhole folder for MacNZB to try again; if it fails a
+second time Mylar marks the download as failed so that result is never grabbed again and, with automatic
+failed download handling on, searches for the issue again.
 
 Configure it with autoProcessComics.cfg - in this folder or in the post-processing folder above it:
 
@@ -46,6 +48,7 @@ def job_from_environment(environ=None, argv=None):
         'name': environ.get('MACNZB_NAME') or args[1] or '',
         'status': (environ.get('MACNZB_STATUS') or args[2] or '').strip().lower(),
         'message': environ.get('MACNZB_MESSAGE') or '',
+        'nzb_file': environ.get('MACNZB_NZB_NAME') or '',
     }
 
 
@@ -77,6 +80,8 @@ def load_config(path):
 def report_failure(url, apikey, job, opener=urllib.request.urlopen):
     params = {'cmd': 'downloadFailed', 'apikey': apikey, 'nzb_name': job['name'],
               'nzb_folder': job['directory'], 'status': job['status'], 'message': job['message']}
+    if job.get('nzb_file'):
+        params['nzb_file'] = job['nzb_file']
     with opener(url + '?' + urllib.parse.urlencode(params), timeout=TIMEOUT) as response:
         return json.loads(response.read().decode('utf-8'))
 
