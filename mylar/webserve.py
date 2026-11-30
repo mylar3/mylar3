@@ -6119,9 +6119,19 @@ class WebInterface(object):
             myDB.action('DELETE from snatched')
         else:
             logger.info("Clearing history where status is %s" % status_type)
-            myDB.action('DELETE from snatched WHERE Status=?', [status_type])
             if status_type == 'Processed':
+                # A processed issue keeps its earlier 'Snatched' row in history, which
+                # makes it look like it is still waiting to download. Drop those
+                # snatches too, but only ones made at or before the processing, so a
+                # newer re-snatch of the same issue stays visible.
+                myDB.action(
+                    "DELETE FROM snatched WHERE Status='Snatched' AND EXISTS ("
+                    "SELECT 1 FROM snatched p WHERE p.IssueID = snatched.IssueID"
+                    " AND p.Status IN ('Processed', 'Post-Processed')"
+                    " AND p.DateAdded >= snatched.DateAdded)"
+                )
                 myDB.action("DELETE from snatched WHERE Status='Post-Processed'")
+            myDB.action('DELETE from snatched WHERE Status=?', [status_type])
         raise cherrypy.HTTPRedirect("history")
     clearhistory.exposed = True
 
