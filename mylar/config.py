@@ -1328,7 +1328,10 @@ class Config(object):
                  logger.error('SECURE-DIR-MOVE] Unable to move cookies file into secure location. This is a fatal error.')
                  sys.exit()
 
-        if self.CLEANUP_CACHE:
+        # Only at startup: configure() also runs when the settings page is saved, an import is set up or
+        # a manual post-process names a new folder, and the cache folder doubles as the default DDL
+        # location - cleaning then would delete downloads that are still waiting to be processed.
+        if self.CLEANUP_CACHE and startup:
             logger.fdebug('[Cache Cleanup] Cache Cleanup initiated. Will delete items from cache that are no longer needed.')
             cache_types = ['*.nzb', '*.torrent', '*.html', 'mylar_*', 'html_cache']
             dir_locations = []
