@@ -30,6 +30,7 @@ from mylar import (
     nzbget,
     search_filer,
     getcomics,
+    ddl_misscache,
     downloaders,
     retry_download,
 )
@@ -270,6 +271,8 @@ def search_init(
 
         checked_once = []
         prov_count = 0
+        # filled in by NZB_SEARCH so we know whether GetComics really came back empty
+        ddl_state = {}
 
         while tmp_prov_count > prov_count:
             logger.info('tmp_prov_count: %s / prov_count: %s' % (tmp_prov_count,prov_count))
@@ -408,6 +411,12 @@ def search_init(
                     ):
                     break
 
+                if (searchmode == 'api'
+                        and ''.join(current_prov.keys()) == 'DDL(GetComics)'
+                        and ddl_misscache.should_skip(IssueID, (StoreDate, IssueDate, digitaldate), manual=manual)):
+                    checked_once.append('DDL(GetComics)')
+                    break
+
                 logger.info('tmp_cmloopit: %s [Issue #:%s]' % (tmp_cmloopit, tmp_IssueNumber))
 
                 scarios = {'tmp_IssueNumber': tmp_IssueNumber,
@@ -436,7 +445,8 @@ def search_init(
                            'chktpb': chktpb,
                            'ignore_booktype': ignore_booktype,
                            'smode': smode,
-                           'findit': findit
+                           'findit': findit,
+                           'ddl_state': ddl_state,
                          }
 
 
@@ -456,6 +466,7 @@ def search_init(
                 else:
                     logger.info('API searchmode enabled for %s' % ComicName)
                     scarios['RSS'] = 'no'
+                    ddl_state.clear()
                     for xx in gen_altnames(ComicName, AlternateSearch, filesafe, smode):
                         logger.info('comicname searched for: %s' % ComicName)
                         if all([findit['status'] is False, not provider_blocked]):
@@ -466,6 +477,12 @@ def search_init(
                             if findit['status'] is True:
                                 logger.fdebug("findit = found!")
                                 break
+                    if all([findit['status'] is False,
+                            manual is not True,
+                            ''.join(current_prov.keys()) == 'DDL(GetComics)',
+                            ddl_state.get('searched'),
+                            not ddl_state.get('incomplete')]):
+                        ddl_misscache.record_miss(IssueID, ComicID)
 
                 if findit['status'] is True:
                     #logger.fdebug("findit = found!")
@@ -566,6 +583,7 @@ def search_init(
         ):
             logger.fdebug('Adding this to the HAVE total for the series.')
             helpers.incr_snatched(ComicID)
+        ddl_misscache.clear(issueid=IssueID)
         return findit, list(current_prov.keys())[0]
     else:
         logger.fdebug('findit: %s' % findit)
@@ -730,7 +748,8 @@ def NZB_SEARCH(
     booktype=None,
     chktpb=0,
     ignore_booktype=False,
-    smode=None
+    smode=None,
+    ddl_state=None
 ):
 
     if any([allow_packs == 1, allow_packs == '1']) and all(
@@ -997,6 +1016,10 @@ def NZB_SEARCH(
                          'year':      comyear}
                 b = getcomics.GC(query=fline, provider_stat=provider_stat)
                 verified_matches = b.search(is_info=is_info)
+                if ddl_state is not None:
+                    ddl_state['searched'] = True
+                    if not b.search_complete:
+                        ddl_state['incomplete'] = True
             elif nzbprov == 'DDL(External)':
                 b = exs.MegaNZ(query='%s' % ComicName, provider_stat=provider_stat)
                 verified_matches = b.ddl_search(is_info=is_info)
@@ -4260,6 +4283,7 @@ def search_the_matrix(scarios):
                 chktpb=scarios['chktpb'],
                 ignore_booktype=scarios['ignore_booktype'],
                 smode=scarios['smode'],
+                ddl_state=scarios.get('ddl_state'),
     )
 
 def gen_altnames(ComicName, AlternateSearch, filesafe, smode):

@@ -390,6 +390,7 @@ _CONFIG_DEFINITIONS = OrderedDict({
     'JD2_STALL_MINUTES': (int, 'DDL', 30),  # fail a JD2 download (and try the next host) after this long without progress
     'PIXELDRAIN_API_KEY': (str, 'DDL', None),
     'PIXELDRAIN_COOLDOWN': (int, 'DDL', 60),  # minutes to prefer other hosts after pixeldrain rate-limits
+    'DDL_MISS_CACHE_DAYS': (int, 'DDL', 7),  # longest a GetComics 'not found' result skips repeat live searches for that issue; 0 turns it off
     'DDL_MAIN_COOLDOWN': (int, 'DDL', 30),  # minutes to prefer other hosts after the GetComics main/mirror servers rate-limit (HTTP 429)
 
     'ENABLE_AIRDCPP': (bool, 'DCPP', False),

@@ -450,6 +450,11 @@ class GC(object):
 
         self.provider_stat = provider_stat
 
+        # True only once search() has run every query to the end without an
+        # error or a refused page, i.e. an empty result really means "not there".
+        self.search_complete = False
+        self._search_blocked = False
+
         self.jd2 = None
         if mylar.CONFIG.JD2_ENABLE and mylar.CONFIG.JD2_URL:
             try:
@@ -461,6 +466,8 @@ class GC(object):
 
     def search(self,is_info=None):
 
+        self.search_complete = False
+        self._search_blocked = False
         self.cookie_receipt()
 
         try:
@@ -596,6 +603,7 @@ class GC(object):
 
             return 'no results'
         else:
+            self.search_complete = not self._search_blocked
             if mylar.CONFIG.PACK_PRIORITY is True:
                 #logger.fdebug('[PACK_PRIORITY:True] %s' % (sorted(verified_matches, key=itemgetter('pack'), reverse=True)))
                 return sorted(verified_matches, key=itemgetter('pack'), reverse=True)
@@ -647,6 +655,7 @@ class GC(object):
             # Either comms problems with the page, dead link, or a cloudflare issue
             if gc_page.status_code != 200:
                 logger.warn(f"Search request not returned by GetComics (Code:{gc_page.status_code}).  This may be a CloudFlare block.")
+                self._search_blocked = True
                 break
             
             page_html = gc_page.text
