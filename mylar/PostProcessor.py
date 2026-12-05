@@ -130,6 +130,56 @@ def fail_snatched_download(row, reason):
     return issueid
 
 
+DDL_ISSUEID = re.compile(r'\[__(\d+)__\]')
+
+
+def find_snatched_ddl_download(nzb_name, issueid=None):
+    """The nzblog entry of the still-Snatched DDL download a post-processing request came from. The IssueID is
+    the one passed in, or else the one Mylar puts in a DDL download's name (eg. 'Black Widow 01-03 (1999)[__528502__]').
+    None when there's no IssueID, nothing matches, or the download has already been marked as failed."""
+    if issueid is None or not str(issueid).isdigit():
+        m = DDL_ISSUEID.search(nzb_name or '')
+        if m is None:
+            return None
+        issueid = m.group(1)
+    myDB = db.DBConnection()
+    return myDB.selectone("SELECT n.IssueID, n.NZBName, n.AltNZBName, n.PROVIDER, n.ID, n.OneOff, s.ComicID FROM nzblog n"
+                          " JOIN snatched s ON s.IssueID = n.IssueID AND s.Provider = n.PROVIDER"
+                          " WHERE n.IssueID = ? AND n.PROVIDER LIKE 'DDL%' AND s.Status = 'Snatched'"
+                          " AND n.ID IS NOT NULL AND n.ID != ''"
+                          " AND NOT EXISTS (SELECT 1 FROM failed f WHERE f.ID = n.ID AND f.Provider = n.PROVIDER AND f.Status = 'Failed')",
+                          [str(issueid)]).fetchone()
+
+
+def reset_pack_issues(row):
+    """A pack is snatched for one issue but marks every issue it covers as Snatched, all at the same moment. When
+    the pack (row) is failed, put the other issues that are still Snatched from that grab back to Wanted - and,
+    with automatic failed handling on, search for them again. Returns their IssueIDs."""
+    myDB = db.DBConnection()
+    grabbed = myDB.selectone("SELECT DateAdded FROM snatched WHERE IssueID=? AND Provider=? AND Status='Snatched'",
+                             [row['IssueID'], row['PROVIDER']]).fetchone()
+    if grabbed is None or not grabbed['DateAdded']:
+        return []
+    others = myDB.select("SELECT IssueID FROM snatched WHERE ComicID=? AND Provider=? AND DateAdded=? AND Status='Snatched'"
+                         " AND IssueID != ?", [row['ComicID'], row['PROVIDER'], grabbed['DateAdded'], row['IssueID']])
+    reset = []
+    for other in others or []:
+        issueid = other['IssueID']
+        for table in ('issues', 'annuals'):
+            current = myDB.selectone("SELECT Status FROM %s WHERE IssueID=?" % table, [issueid]).fetchone()
+            if current is not None:
+                if current['Status'] == 'Snatched':
+                    myDB.action("UPDATE %s SET Status='Wanted' WHERE IssueID=?" % table, [issueid])
+                    reset.append(issueid)
+                break
+    if reset:
+        logger.info('[FAILED-DOWNLOAD] Set %s other issue(s) from the same pack back to Wanted: %s' % (len(reset), ', '.join(reset)))
+        if mylar.CONFIG.FAILED_AUTO:
+            for issueid in reset:
+                mylar.SEARCH_QUEUE.put({'issueid': issueid, 'comicid': row['ComicID']})
+    return reset
+
+
 def retry_or_fail_snatched_download(row, reason):
     """The first time a snatched download fails, send the same download to a blackhole client again (see
     retry_download.resend); after that - or when it can't be sent again - mark it as failed with
@@ -340,6 +390,30 @@ class PostProcessor(object):
         """
 #        logger.log(message, level)
         self.log += message + '\n'
+
+    def fail_unmatched_download(self):
+        """A DDL download whose files matched none of the issues it was grabbed for - usually a pack of a different
+        volume of the series. Say so (this used to end silently, leaving the files in the download folder and the
+        issues Snatched), and with failed download handling on, mark the download as failed so it isn't grabbed
+        again, put the other issues of a pack back to Wanted and - with automatic handling - search again.
+        The files are left where they are. Returns True if the download was marked failed."""
+        logger.warn('%s %s matched none of the issues it was downloaded for - its files are left in %s.'
+                    % (self.module, self.nzb_name, self.nzb_folder))
+        self._log('No issues matched - the files are left in %s' % self.nzb_folder)
+        if not mylar.CONFIG.FAILED_DOWNLOAD_HANDLING:
+            logger.info('%s Failed download handling is off - the issues stay Snatched.' % self.module)
+            return False
+        try:
+            row = find_snatched_ddl_download(self.nzb_name, self.issueid)
+            if row is None:
+                logger.fdebug('%s %s does not match a DDL download that is still marked as Snatched.' % (self.module, self.nzb_name))
+                return False
+            fail_snatched_download(row, '%s matched none of its issues' % self.nzb_name)
+            reset_pack_issues(row)
+        except Exception as e:
+            logger.warn('%s Unable to mark %s as failed: %s' % (self.module, self.nzb_name, e))
+            return False
+        return True
 
     def fail_corrupt_download(self, path):
         """A file in the folder being scanned is corrupt (eg. a usenet download missing articles, that the
@@ -2541,6 +2615,8 @@ class PostProcessor(object):
                 if len(manual_list) == 0 and len(manual_arclist) == 0:
                     if self.nzb_name == 'Manual Run':
                         logger.info('%s No matches for Manual Run ... exiting.' % module)
+                    elif self.ddl is True:
+                        self.fail_unmatched_download()
                     self._release_apilock()
                     self.valreturn.append({"self.log": self.log,
                                            "mode": 'stop'})

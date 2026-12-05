@@ -24,6 +24,27 @@ import mylar
 from mylar import logger, filechecker, helpers, search
 
 
+def _year(value):
+    try:
+        return int(str(value).strip()[:4])
+    except (TypeError, ValueError):
+        return None
+
+
+def pack_years_fit(pack_years, issue_year, series_year=None):
+    """Whether a pack's year (eg. '1999') or year range (eg. '1999-2001') fits the issue being searched for: the
+    issue's year or the series' start year has to fall within it, give or take a year. A pack with no year, or
+    a search with no years to compare, fits. Packs skip the usual year match - their year is a span - so without
+    this a pack of an older volume with the same name (Black Widow #1-3 (1999)) was grabbed for a newer one
+    (Black Widow (2016) #3), and none of its files could be post-processed."""
+    years = [int(y) for y in re.findall(r'(?:19|20)\d{2}', str(pack_years or ''))]
+    wanted = [y for y in (_year(issue_year), _year(series_year)) if y is not None]
+    if not years or not wanted:
+        return True
+    first, last = min(years), max(years)
+    return any(first - 1 <= y <= last + 1 for y in wanted)
+
+
 class search_check(object):
 
     def __init__(self):
@@ -683,6 +704,12 @@ class search_check(object):
             yearmatch = True
 
         if yearmatch is False and pack is False:
+            return None
+        if pack is True and UseFuzzy != "1" and not pack_years_fit(parsed_comic['issue_year'], comyear, SeriesYear):
+            logger.fdebug(
+                'Pack years (%s) do not cover %s (series from %s) - a different volume.'
+                ' Ignoring possible match.' % (parsed_comic['issue_year'], comyear, SeriesYear)
+            )
             return None
 
         annualize = False
