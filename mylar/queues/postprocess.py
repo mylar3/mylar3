@@ -50,4 +50,4 @@ def postprocess_main(queue):
             # one bad item must not stop post-processing for everything queued behind it
             logger.error('[PP-QUEUE] Post-processing of %s failed: %s' % (item.get('nzb_name') if isinstance(item, dict) else item, e))
             logger.error(traceback.format_exc())
-        time.sleep(5)
+        # no pause before the next item: an empty queue is already polled every 5 seconds above

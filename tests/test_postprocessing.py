@@ -2,6 +2,7 @@ import os
 import queue
 import shutil
 import threading
+import time
 import types
 
 import pytest
@@ -317,3 +318,61 @@ def test_cover_year_matches():
     assert not f({'IssueDate': None}, '1982')
     assert not f({'IssueDate': '0000-00-00'}, '1982')
     assert not f(issue, None)
+
+
+@pytest.mark.unit
+def test_queue_runs_the_next_item_without_pausing(cfg, monkeypatch):
+    slept = []
+
+    class Ok:
+        def __init__(self, *a):
+            pass
+
+        def post_process(self):
+            pass
+    monkeypatch.setattr(pp_queue.process, 'Process', Ok)
+    monkeypatch.setattr(pp_queue.time, 'sleep', slept.append)
+    q = queue.Queue()
+    for name in ('one', 'two', 'three'):
+        q.put({'nzb_name': name, 'nzb_folder': '/x'})
+    q.put('exit')
+    pp_queue.postprocess_main(q)
+    assert slept == []
+
+
+# -- waiting for a file that may still be written --------------------------------------------------
+
+@pytest.mark.unit
+def test_renamed_old_file_is_not_waited_for(tmp_path, monkeypatch):
+    # a rename sets a new ctime but keeps the mtime - DDL files are renamed to drop their [__issueid__]
+    f = tmp_path / 'X-Men 003 (2016)[__528526__].cbr'
+    f.write_bytes(b'x')
+    os.utime(f, (time.time() - 3600,) * 2)
+    renamed = tmp_path / 'X-Men 003 (2016).cbr'
+    os.replace(f, renamed)
+    monkeypatch.setattr(pp_module.time, 'sleep', lambda s: pytest.fail('waited for a finished file'))
+    pp_module.wait_while_being_written(str(renamed))
+
+
+@pytest.mark.unit
+def test_recently_written_file_is_waited_for_once(tmp_path, monkeypatch):
+    f = tmp_path / 'new.cbz'
+    f.write_bytes(b'x')
+    now = time.time()
+    os.utime(f, (now - 4, now - 4))
+    clock = {'t': now}
+    slept = []
+
+    def sleep(s):
+        slept.append(s)
+        clock['t'] += s
+    monkeypatch.setattr(pp_module.time, 'time', lambda: clock['t'])
+    monkeypatch.setattr(pp_module.time, 'sleep', sleep)
+    pp_module.wait_while_being_written(str(f))
+    assert len(slept) == 1 and slept[0] == pytest.approx(6, abs=0.01)
+
+
+@pytest.mark.unit
+def test_missing_file_is_not_waited_for(tmp_path, monkeypatch):
+    monkeypatch.setattr(pp_module.time, 'sleep', lambda s: pytest.fail('waited for a missing file'))
+    pp_module.wait_while_being_written(str(tmp_path / 'gone.cbz'))

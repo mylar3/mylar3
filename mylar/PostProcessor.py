@@ -130,6 +130,24 @@ def fail_snatched_download(row, reason):
     return issueid
 
 
+WRITE_QUIET_SECONDS = 10
+
+
+def wait_while_being_written(path, quiet=WRITE_QUIET_SECONDS):
+    """Wait until the file at path hasn't been modified for `quiet` seconds, in case it is still being written.
+    Only the modification time counts: renaming a file changes its ctime (on macOS among others), and
+    post-processing renames every DDL download to drop the [__issueid__] from its name - going by ctime made each
+    of those wait 10-20 seconds for nothing. Returns at once for a missing file or a time in the future."""
+    while True:
+        try:
+            age = time.time() - os.path.getmtime(path)
+        except OSError:
+            return
+        if age < 0 or age >= quiet:
+            return
+        time.sleep(quiet - age)
+
+
 DDL_ISSUEID = re.compile(r'\[__(\d+)__\]')
 
 
@@ -2652,18 +2670,7 @@ class PostProcessor(object):
                     issuenumOG = ml['IssueNumber']
                     dspcname = ml['ComicName']
                     dspcyear = ml['SeriesYear']
-                    #check to see if file is still being written to.
-                    waiting = True
-                    while waiting is True:
-                        try:
-                            ctime = max(os.path.getctime(ml['ComicLocation']), os.path.getmtime(ml['ComicLocation']))
-                            if time.time() > ctime > time.time() - 10:
-                                time.sleep(max(time.time() - ctime, 0))
-                            else:
-                                break
-                        except Exception:
-                            #file is no longer present in location / can't be accessed.
-                            break
+                    wait_while_being_written(ml['ComicLocation'])
 
                     dupthis = helpers.duplicate_filecheck(ml['ComicLocation'], ComicID=comicid, IssueID=issueid)
                     if dupthis['action'] == 'dupe_src' or dupthis['action'] == 'dupe_file':
@@ -3115,19 +3122,7 @@ class PostProcessor(object):
                 comicid = ml['ComicID']
                 issueid = ml['IssueID']
                 issuenumOG = ml['IssueNumber']
-                #check to see if file is still being written to.
-                while True:
-                    waiting = False
-                    try:
-                        ctime = max(os.path.getctime(ml['ComicLocation']), os.path.getmtime(ml['ComicLocation']))
-                        if time.time() > ctime > time.time() - 10:
-                            time.sleep(max(time.time() - ctime, 0))
-                            waiting = True
-                        else:
-                            break
-                    except Exception:
-                        #file is no longer present in location / can't be accessed.
-                        break
+                wait_while_being_written(ml['ComicLocation'])
 
                 dupthis = helpers.duplicate_filecheck(ml['ComicLocation'], ComicID=comicid, IssueID=issueid)
                 if dupthis['action'] == 'dupe_src' or dupthis['action'] == 'dupe_file':
