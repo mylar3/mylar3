@@ -298,5 +298,22 @@ def test_pull_entry_by_name(monkeypatch, tmp_path):
         assert (row[2], row[3]) == ('1', '38')                  # most recent week, compared numerically
         assert PostProcessor.pull_entry_by_name(myDB, 'gambitgoneagain') is None
         assert PostProcessor.pull_entry_by_name(myDB, None) is None
+        # an entry linked to another volume of the same name is not this series' pull entry
+        myDB.action("INSERT INTO weekly VALUES ('Uncanny X-Men', 'uncannyxmen', '39', '47', '2026', '159189')")
+        assert PostProcessor.pull_entry_by_name(myDB, 'uncannyxmen', '3092') is None
+        assert PostProcessor.pull_entry_by_name(myDB, 'uncannyxmen', '159189')[2] == '39'
+        assert PostProcessor.pull_entry_by_name(myDB, 'gambitgone', '42')[2] == '1'     # unlinked entries still count
     finally:
         realdb.close_thread_connections()
+
+
+@pytest.mark.unit
+def test_cover_year_matches():
+    from mylar import PostProcessor
+    f = PostProcessor.cover_year_matches
+    issue = {'IssueDate': '1982-01-01', 'ReleaseDate': '1981-10-13'}     # Uncanny X-Men #153
+    assert f(issue, '1982')
+    assert not f(issue, '1981')                                          # the on-sale year is checked elsewhere
+    assert not f({'IssueDate': None}, '1982')
+    assert not f({'IssueDate': '0000-00-00'}, '1982')
+    assert not f(issue, None)

@@ -207,15 +207,30 @@ def first_release_year(comicid):
         return None
 
 
-def pull_entry_by_name(myDB, dynamic_name):
-    """Most recent weekly pull entry whose title matches the series (Comic, DynamicName, Issue, weeknumber, year)."""
+def pull_entry_by_name(myDB, dynamic_name, comicid=None):
+    """Most recent weekly pull entry whose title matches the series (Comic, DynamicName, Issue, weeknumber, year).
+
+    Only entries not yet linked to a series (or linked to this one) count: an entry linked to another ComicID
+    belongs to a different volume with the same name - e.g. the current Uncanny X-Men #39 must not make the
+    1981-2011 volume look ongoing and reject its #501 as a wrong match."""
     if not dynamic_name:
         return None
     try:
         return myDB.selectone('SELECT Comic, DynamicName, Issue, weeknumber, year FROM weekly WHERE DynamicName = ? COLLATE NOCASE'
-                              ' ORDER BY year DESC, CAST(weeknumber AS INTEGER) DESC', [dynamic_name]).fetchone()
+                              " AND (ComicID IS NULL OR ComicID = '' OR ComicID = ?)"
+                              ' ORDER BY year DESC, CAST(weeknumber AS INTEGER) DESC', [dynamic_name, comicid]).fetchone()
     except Exception:
         return None
+
+
+def cover_year_matches(isc, file_year):
+    """Filenames usually carry the cover year, but the year checks compare against the on-sale date: an issue
+    cover-dated January 1982 that went on sale in October 1981 is named '(1982)'. A file whose year matches
+    the issue's cover date (IssueDate) is that issue."""
+    try:
+        return int(isc['IssueDate'][:4]) == int(file_year)
+    except (TypeError, ValueError, KeyError, IndexError):
+        return False
 
 
 DOWNLOAD_FOLDER_ID = re.compile(r' - (\d+)$')
@@ -1417,6 +1432,10 @@ class PostProcessor(object):
                                                 logger.fdebug('%s[ISSUE-VERIFY][.:FAIL:.] Issue is before the modified issue year of %s' % (module, issyr))
                                                 datematch = "False"
 
+                                    if datematch == "False" and cover_year_matches(isc, watchmatch['issue_year']):
+                                        logger.fdebug('%s[ISSUE-VERIFY] Cover date %s matches the year %s found in the filename.' % (module, isc['IssueDate'], watchmatch['issue_year']))
+                                        datematch = "True"
+
                                 else:
                                     if fcdigit is None:
                                         logger.info('%s[ISSUE-VERIFY] Found matching issue for ComicID: %s / IssueID: %s' % (module, cs['ComicID'], isc['IssueID']))
@@ -1463,7 +1482,7 @@ class PostProcessor(object):
                                             test = myDB.selectone('SELECT Comic, DynamicName, Issue, weeknumber, year FROM weekly WHERE ComicID = ? ORDER BY year DESC, CAST(weeknumber AS INTEGER) DESC', [cs['ComicID']]).fetchone()
                                             if not test:
                                                 # pull entries built before the series was added to the watchlist aren't linked to its ComicID
-                                                test = pull_entry_by_name(myDB, cs['DynamicName'])
+                                                test = pull_entry_by_name(myDB, cs['DynamicName'], cs['ComicID'])
                                             if test:
                                                 logger.fdebug('test matched to ComicID: %s' % (cs['ComicID']))
                                                 week_comic = test[0]
@@ -1578,6 +1597,9 @@ class PostProcessor(object):
                                                 else:
                                                     logger.fdebug('%s[ISSUE-VERIFY][Issue Year MATCH] Modified Issue Year of %s is a match to the year found in the filename of : %s' % (module, issyr, watchmatch['issue_year']))
                                                     datematch = 'True'
+                                            if datematch == 'False' and cover_year_matches(isc, watchmatch['issue_year']):
+                                                logger.fdebug('%s[ISSUE-VERIFY][Cover Year MATCH] Cover date %s is a match to the year found in the filename of : %s' % (module, isc['IssueDate'], watchmatch['issue_year']))
+                                                datematch = 'True'
                                     elif datematch == 'False' and watchmatch['issue_year'] is None and lonevol is True:
                                         logger.fdebug('%s[LONE-VOLUME/NO YEAR][MATCH] Only Volume on watchlist matches, no year present in filename. Assuming match based on volume and title.' % module)
                                         datematch = 'True'
