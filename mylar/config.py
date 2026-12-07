@@ -351,6 +351,7 @@ _CONFIG_DEFINITIONS = OrderedDict({
     'CT_CBZ_OVERWRITE': (bool, 'Metatagging', False),
     'UNRAR_CMD': (str, 'Metatagging', None),
     'CT_NOTES_FORMAT': (str, 'Metatagging', 'Issue ID'),
+    'CT_TAG_SOURCE': (str, 'Metatagging', 'local'),
     'CT_SETTINGSPATH': (str, 'Metatagging', None),
     'CMTAG_VOLUME': (bool, 'Metatagging', True),
     'CMTAG_START_YEAR_AS_VOLUME': (bool, 'Metatagging', True),
@@ -1557,6 +1558,10 @@ class Config(object):
             if any([self.ENABLE_META, self.CBR2CBZ_ONLY]):
                 logger.warn('[COMICTAGGER] ComicTagger is not installed - metatagging and cbr-to-cbz conversion will fail. Run: pip install -r requirements.txt')
         mylar.CMTAGGER_PATH = mylar.PROG_DIR
+
+        if self.CT_TAG_SOURCE not in ('local', 'comicvine'):
+            setattr(self, 'CT_TAG_SOURCE', 'local')
+            config.set('Metatagging', 'ct_tag_source', self.CT_TAG_SOURCE)
 
         if not ([self.CT_NOTES_FORMAT == 'CVDB', self.CT_NOTES_FORMAT == 'Issue ID']):
             setattr(self, 'CT_NOTES_FORMAT', 'Issue ID')

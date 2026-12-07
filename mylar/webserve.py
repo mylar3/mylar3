@@ -7234,6 +7234,7 @@ class WebInterface(object):
                     "ct_cbz_overwrite": helpers.checked(mylar.CONFIG.CT_CBZ_OVERWRITE),
                     "cmtag_volume": helpers.checked(mylar.CONFIG.CMTAG_VOLUME),
                     "ct_notes_format": mylar.CONFIG.CT_NOTES_FORMAT,
+                    "ct_tag_source": mylar.CONFIG.CT_TAG_SOURCE,
                     "unrar_cmd": mylar.CONFIG.UNRAR_CMD,
                     "failed_download_handling": helpers.checked(mylar.CONFIG.FAILED_DOWNLOAD_HANDLING),
                     "failed_auto": helpers.checked(mylar.CONFIG.FAILED_AUTO),
@@ -8364,7 +8365,7 @@ class WebInterface(object):
                         readingorder.append((rd['StoryArc'], rd['ReadingOrder']))
                     logger.fdebug('readingorder: %s' % (readingorder))
 
-            metaresponse = cmtagmylar.run(dirName, issueid=issueid, filename=filename, comversion=vol_label, manualmeta=True, readingorder=readingorder, agerating=agerating)
+            metaresponse = cmtagmylar.run(dirName, issueid=issueid, filename=filename, comversion=vol_label, manualmeta=True, readingorder=readingorder, agerating=agerating, source='comicvine')
         except ImportError:
             logger.warn(module + ' metatagging could not be loaded. Check ComicTagger is installed (pip install -r requirements.txt).')
             metaresponse = "fail"

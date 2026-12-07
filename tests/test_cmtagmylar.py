@@ -29,7 +29,7 @@ def make_config(tmp_path, **overrides):
     cfg = dict(
         CMTAG_VOLUME=True, CMTAG_START_YEAR_AS_VOLUME=False, SETDEFAULTVOLUME=False,
         CT_TAG_CR=True, CT_TAG_CBL=False, CT_CBZ_OVERWRITE=True, CBR2CBZ_ONLY=False,
-        CT_NOTES_FORMAT='Issue ID', COMICVINE_API='secretkey', COMICVINE_URL='https://cv.example/api',
+        CT_NOTES_FORMAT='Issue ID', CT_TAG_SOURCE='comicvine', COMICVINE_API='secretkey', COMICVINE_URL='https://cv.example/api',
         FILE_OPTS='copy', CACHE_DIR=str(tmp_path / 'cache'), CT_SETTINGSPATH=str(tmp_path / 'ctcfg'),
         PROWL_ENABLED=False, PUSHOVER_ENABLED=False, BOXCAR_ENABLED=False, PUSHBULLET_ENABLED=False,
         TELEGRAM_ENABLED=False, SLACK_ENABLED=False, MATTERMOST_ENABLED=False, DISCORD_ENABLED=False,

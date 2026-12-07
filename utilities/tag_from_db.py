@@ -29,6 +29,7 @@ import configparser
 import csv
 import datetime
 import errno
+import importlib.util
 import os
 import re
 import sqlite3
@@ -38,17 +39,14 @@ import zlib
 import xml.etree.ElementTree as ET
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ID_RE = re.compile(r'\[(?:Issue ID |CVDB)(\d+)\]|/4000-(\d+)/')
-IMG = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.jxl')
-# ComicInfo.xsd's element order; anything else keeps its place after these
-ORDER = ['Title', 'Series', 'Number', 'Count', 'Volume', 'AlternateSeries', 'AlternateNumber', 'AlternateCount',
-         'Summary', 'Notes', 'Year', 'Month', 'Day', 'Writer', 'Penciller', 'Inker', 'Colorist', 'Letterer',
-         'CoverArtist', 'Editor', 'Translator', 'Publisher', 'Imprint', 'Genre', 'Tags', 'Web', 'PageCount',
-         'LanguageISO', 'Format', 'BlackAndWhite', 'Manga', 'Characters', 'Teams', 'Locations', 'ScanInformation',
-         'StoryArc', 'StoryArcNumber', 'SeriesGroup', 'AgeRating', 'Pages', 'CommunityRating', 'MainCharacterOrTeam',
-         'Review', 'GTIN']
-XSI = 'http://www.w3.org/2001/XMLSchema-instance'
-XSD = 'http://www.w3.org/2001/XMLSchema'
+# the tag writer Mylar's post-processor uses, loaded on its own (no need to import all of Mylar)
+_spec = importlib.util.spec_from_file_location('mylar_localtag', os.path.join(REPO, 'mylar', 'localtag.py'))
+localtag = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(localtag)
+ID_RE = localtag.ID_RE
+top_comicinfo = localtag.top_comicinfo
+norm_number = localtag.norm_number
+write = localtag.write
 
 
 def issues(db, comicid=None):
@@ -63,62 +61,17 @@ def issues(db, comicid=None):
     return db.execute(sql + ' ORDER BY c.ComicLocation, i.Location', args).fetchall()
 
 
-def top_comicinfo(names):
-    """The ComicInfo.xml readers use: the one nearest the top of the archive."""
-    infos = sorted((n for n in names if os.path.basename(n).lower() == 'comicinfo.xml'), key=lambda n: n.count('/'))
-    return infos[0] if infos else None
 
 
-def norm_number(n):
-    n = re.sub(r'\s*\(of \d+\)\s*$', '', (n or '').strip(), flags=re.I).lstrip('#')   # retail "02 (of 06)"
-    try:
-        f = float(n)
-        return str(int(f)) if f == int(f) else str(f)
-    except ValueError:
-        return n.lstrip('0').lower() or '0'
+
+
 
 
 def build(raw, r, notes_format='Issue ID'):
     """The new ComicInfo.xml for issue row r, keeping what an existing tag (raw bytes or None) has."""
-    ET.register_namespace('xsi', XSI)
-    ET.register_namespace('xsd', XSD)
-    root = ET.fromstring(raw) if raw else ET.Element('ComicInfo')
-    if not raw:
-        root.set('xmlns:xsi', XSI)
-        root.set('xmlns:xsd', XSD)
-
-    def put(tag, value):
-        if value in (None, ''):
-            return
-        el = root.find(tag)
-        if el is None:
-            el = ET.SubElement(root, tag)
-        el.text = str(value)
-
-    put('Series', r['ComicName'])
-    put('Number', r['Issue_Number'])
-    put('Volume', r['ComicYear'])
-    put('Title', r['IssueName'])
-    m = re.match(r'(\d{4})-(\d{2})', r['IssueDate'] or '')
-    if m and m.group(1) != '0000':
-        put('Year', int(m.group(1)))
-        if m.group(2) != '00':
-            put('Month', int(m.group(2)))
-    put('Publisher', r['ComicPublisher'])
-    put('Web', 'https://comicvine.gamespot.com/issue/4000-%s/' % r['IssueID'])
-    tagid = '[CVDB%s]' % r['IssueID'] if notes_format == 'CVDB' else '[Issue ID %s]' % r['IssueID']
-    stamp = 'Tagged from mylar.db (ComicVine data) on %s. %s' % (datetime.date.today().isoformat(), tagid)
-    old = (root.findtext('Notes') or '').strip()
-    put('Notes', '%s\n%s' % (old, stamp) if old else stamp)
-
-    rank = {t: i for i, t in enumerate(ORDER)}
-    kids = list(root)
-    for el in kids:
-        root.remove(el)
-    for _, el in sorted(enumerate(kids), key=lambda ie: (rank.get(ie[1].tag, len(ORDER)), ie[0])):
-        root.append(el)
-    ET.indent(root, space='  ')
-    return ET.tostring(root, encoding='utf-8', xml_declaration=True)
+    row = dict(r)
+    row['Series'] = r['ComicName']
+    return localtag.build(raw, localtag.fields_from_row(row, volume=r['ComicYear']), notes_format)
 
 
 def inspect(path):
@@ -154,28 +107,6 @@ def plan(r):
     return ('merge' if raw else 'new'), '', name, raw
 
 
-def write(path, name, xml):
-    """Rewrite the zip with ComicInfo.xml (name, or a new top-level one) replaced, check it, then swap it in."""
-    tmp = path + '.tagging'
-    try:
-        with zipfile.ZipFile(path) as src, zipfile.ZipFile(tmp, 'w') as dst:
-            dst.comment = src.comment
-            before = [i.filename for i in src.infolist()]
-            for info in src.infolist():
-                data = xml if info.filename == name else src.read(info.filename)
-                dst.writestr(info, data, compress_type=info.compress_type)
-            if name is None:
-                dst.writestr(zipfile.ZipInfo('ComicInfo.xml', datetime.datetime.now().timetuple()[:6]), xml,
-                             compress_type=zipfile.ZIP_DEFLATED)
-        with zipfile.ZipFile(tmp) as z:
-            after = [i.filename for i in z.infolist()]
-            expected = before if name else before + ['ComicInfo.xml']
-            if after != expected or z.testzip() is not None or z.read(name or 'ComicInfo.xml') != xml:
-                raise OSError('the rewritten file did not check out')
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
 
 
 def notes_format(config_path):

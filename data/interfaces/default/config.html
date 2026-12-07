@@ -1404,6 +1404,18 @@
                                                             <option value="${notes_f}" ${selected}>${notes_f}</option>
                                                          %endfor
                                                        </select></span>
+                                                        <br/><span title="Mylar's database: tags every download with no ComicVine call (no credits or characters). ComicVine: a full tag through ComicTagger, one ComicVine call per issue. Manual tagging always uses ComicVine."><label>Tag downloads from</label>
+                                                        <select name="ct_tag_source">
+                                                         %for src_v, src_l in [('local', "Mylar's database (no ComicVine calls)"), ('comicvine', 'ComicVine (one call per issue)')]:
+                                                             <%
+                                                                 if src_v == mylar.CONFIG.CT_TAG_SOURCE:
+                                                                     selected = 'selected'
+                                                                 else:
+                                                                     selected = ''
+                                                             %>
+                                                            <option value="${src_v}" ${selected}>${src_l}</option>
+                                                         %endfor
+                                                       </select></span>
                                                     </div>
                                                 </div>
                                             </div>

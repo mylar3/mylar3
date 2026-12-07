@@ -14,11 +14,12 @@ import shutil
 import tempfile
 import time
 import zipfile
+import zlib
 import subprocess
 import xml.etree.ElementTree as ET
 import mylar
 
-from mylar import logger, notifiers
+from mylar import localtag, logger, notifiers
 
 
 # seconds a single ComicTagger run may take (it queries ComicVine, which can stall)
@@ -38,7 +39,15 @@ TAG_TYPES = (
 )
 
 
-def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filename=None, module=None, manualmeta=False, readingorder=None, agerating=None):
+def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filename=None, module=None, manualmeta=False, readingorder=None, agerating=None, source=None):
+    """Convert filename to cbz if needed and tag it. Returns the new path, or 'fail' / 'corrupt' /
+    'file not found||name'.
+
+    source: 'local' tags from mylar.db (no ComicVine call), 'comicvine' asks ComicVine through
+    ComicTagger; None means the ct_tag_source setting.
+    """
+    if source is None:
+        source = mylar.CONFIG.CT_TAG_SOURCE
     if module is None:
         module = ''
     module += '[META-TAGGER]'
@@ -162,6 +171,25 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
     # run each type separately so an existing block of one type doesn't block the others.
     batches = [[t] for t in tag_types] if skip_existing and len(tag_types) > 1 else [tag_types]
     written = []
+
+    # Tag from mylar.db: no ComicVine call. ComicTagger is only asked when the issue isn't in the
+    # database, when ComicRack tags aren't wanted, or when ct_tag_source is 'comicvine'.
+    if source == 'local' and issueid is not None and any(t == 'cr' for t, _ in tag_types):
+        fields = local_fields(issueid, metadata, module)
+        if fields is None:
+            logger.info('%s IssueID %s is not in the database - asking ComicVine for the tag instead.' % (module, issueid))
+        else:
+            res = write_local_tag(filepath, fields, skip_existing, module)
+            if res == 'fail':
+                sendnotify('Error - unable to write the tag from the database.', filename, module)
+                tidyup(og_filepath, new_filepath, new_folder, manualmeta)
+                return 'fail'
+            if res == 'tagged':
+                written.append('cr')
+            if any(t != 'cr' for t, _ in tag_types):
+                logger.info('%s ComicBookLover (CBI) tags need ComicVine and are not written when tagging from the database.' % module)
+            batches = []
+
     for batch in batches:
         tagdisp = ', '.join(disp for _, disp in batch)
         logger.info('%s %s meta-tagging processing started.' % (module, tagdisp))
@@ -180,6 +208,15 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
             logger.info('%s[COMIC-TAGGER] %s already present and overwriting is disabled - left unchanged [%s]' % (module, tagdisp, filepath))
         else:
             message = describe_failure(result, err)
+            # ComicVine couldn't be reached (or refused: rate limit) - a tag from the database beats none
+            fields = local_fields(issueid, metadata, module) if status == 'fetch_data_failure' and issueid is not None else None
+            if fields is not None and any(t == 'cr' for t, _ in batch):
+                logger.warn('%s[COMIC-TAGGER] %s - tagging from the database instead.' % (module, message))
+                res = write_local_tag(filepath, fields, skip_existing, module)
+                if res != 'fail':
+                    if res == 'tagged':
+                        written.append('cr')
+                    continue
             logger.warn('%s[COMIC-TAGGER][UNKNOWN-ERROR-DURING-METATAGGING] %s' % (module, message))
             sendnotify('Error - %s' % (message), filename, module)
             tidyup(og_filepath, new_filepath, new_folder, manualmeta)
@@ -199,6 +236,31 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
         logger.fdebug('%s Unable to restore permissions on %s: %s' % (module, filepath, e))
 
     return filepath
+
+
+def local_fields(issueid, metadata, module=''):
+    """The tag fields for issueid from mylar.db (see localtag), with the volume and age rating
+    Mylar's settings give (metadata is build_metadata()'s JSON). None if the issue isn't there."""
+    md = json.loads(metadata) if metadata else {}
+    try:
+        return localtag.issue_fields(issueid, volume=md.get('volume'), agerating=md.get('maturity_rating'))
+    except Exception as e:
+        logger.warn('%s Unable to read IssueID %s from the database: %s' % (module, issueid, e))
+        return None
+
+
+def write_local_tag(filepath, fields, skip_existing, module=''):
+    """Write ComicInfo.xml from fields. Returns 'tagged', 'existing_tags' or 'fail'."""
+    try:
+        res = localtag.tag_file(filepath, fields, notes_format=mylar.CONFIG.CT_NOTES_FORMAT, keep_existing=skip_existing)
+    except (zipfile.BadZipFile, OSError, ET.ParseError, EOFError, zlib.error) as e:
+        logger.warn('%s[LOCAL-TAGGER] Unable to tag %s from the database: %s' % (module, os.path.basename(filepath), e))
+        return 'fail'
+    if res == 'existing_tags':
+        logger.info('%s[LOCAL-TAGGER] ComicRack tagging already present and overwriting is disabled - left unchanged [%s]' % (module, filepath))
+    else:
+        logger.info('%s[LOCAL-TAGGER] Wrote ComicRack tagging from the database (no ComicVine call) [%s]' % (module, filepath))
+    return res
 
 
 def _configured(value):
