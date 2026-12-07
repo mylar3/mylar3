@@ -10,10 +10,17 @@ changed: status, history and the series' file counts stay as they were, and
 no rescan is run.
 
 Mylar must be running, with web authentication off (the default here).
+That costs a ComicVine API call or more per issue.
+
+With --local, no ComicVine call is made and Mylar need not be running: the
+archive is unpacked here (unrar for RAR, 7z for 7-Zip), repacked as a zip and
+checked, the issue pointed at the .cbz and the .cbr removed. The .cbz is then
+tagged from what mylar.db already knows, the way utilities/tag_from_db.py does.
 
     python3 utilities/cbr2cbz.py              # dry run: lists what would be done
     python3 utilities/cbr2cbz.py --run --limit 5
     python3 utilities/cbr2cbz.py --run
+    python3 utilities/cbr2cbz.py --local --run
 
 A copy of mylar.db is put in backup/ before anything is changed, and each result is
 appended to a CSV report.
@@ -21,9 +28,14 @@ appended to a CSV report.
 import argparse
 import csv
 import datetime
+import errno
+import importlib.util
 import os
+import shutil
 import sqlite3
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -31,6 +43,7 @@ import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ARCHIVE_SIGNATURES = (b'Rar!', b'PK', b'7z\xbc\xaf')
+PAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp')
 
 
 def cbr_issues(db, comicid=None):
@@ -121,6 +134,106 @@ def convert(db, row, mylar_url):
     return 'converted', 'renamed zip, then tagged' if renamed else 'converted and tagged'
 
 
+def unpack(archive, dest):
+    """Unpack a RAR (with unrar, which reads RAR5 - p7zip's 7z does not) or 7-Zip archive into dest.
+    Returns None, or why it failed."""
+    with open(archive, 'rb') as fh:
+        is_rar = fh.read(4) == b'Rar!'
+    cmd = ['unrar', 'x', '-o+', '-inul', archive, dest + os.sep] if is_rar else ['7z', 'x', '-y', '-o' + dest, archive]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True)
+    except FileNotFoundError:
+        return '%s is not installed' % cmd[0]
+    if p.returncode != 0:
+        lines = (p.stderr or p.stdout or '').strip().splitlines()
+        return lines[-1][:150] if lines else '%s exited with %d' % (cmd[0], p.returncode)
+    return None
+
+
+def repack(src_dir, cbz):
+    """Zip every file under src_dir into cbz (stored: the pages are already compressed). Returns the page count."""
+    members = sorted(os.path.relpath(os.path.join(d, f), src_dir) for d, _, files in os.walk(src_dir)
+                     for f in files if not f.startswith('.') and '__MACOSX' not in d)
+    pages = sum(1 for m in members if m.lower().endswith(PAGE_EXTENSIONS))
+    if not pages:
+        return 0
+    with zipfile.ZipFile(cbz, 'w', zipfile.ZIP_STORED) as z:
+        for m in members:
+            z.write(os.path.join(src_dir, m), m)
+    return pages
+
+
+def tag_from_db(db, issueid, comicid):
+    """Tag the issue's .cbz from mylar.db with utilities/tag_from_db.py. Returns True if it was tagged."""
+    spec = importlib.util.spec_from_file_location('tag_from_db', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tag_from_db.py'))
+    tfd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tfd)
+    row = next((r for r in tfd.issues(db, [comicid]) if r['IssueID'] == issueid), None)
+    if row is None:
+        return False
+    result, _, name, raw = tfd.plan(row)
+    if result not in ('new', 'merge'):
+        return result == 'tagged'
+    path = os.path.join(row['ComicLocation'], row['Location'])
+    tfd.write(path, name, tfd.build(raw, row, tfd.notes_format(os.path.join(REPO, 'config.ini'))))
+    db.execute('UPDATE issues SET ComicSize = ? WHERE IssueID = ?', [os.path.getsize(path), issueid])
+    db.commit()
+    return True
+
+
+def convert_local(db, row, workdir=None):
+    """Convert without Mylar or ComicVine. Returns (result, detail). The .cbr is removed only once
+    the checked .cbz is in place and the issue points at it."""
+    folder = row['ComicLocation']
+    cbr = os.path.join(folder, row['Location'])
+    new_location = cbz_name(row['Location'])
+    cbz = os.path.join(folder, new_location)
+
+    if not os.path.isfile(cbr):
+        return 'missing', 'file not on disk: %s' % cbr
+    if os.path.exists(cbz):
+        return 'skipped', 'a .cbz of the same name already exists: %s' % cbz
+    with open(cbr, 'rb') as fh:
+        if not fh.read(8).startswith(ARCHIVE_SIGNATURES):
+            return 'corrupt', 'not a rar, zip or 7z archive (e.g. zero-filled) - left alone'
+
+    part = cbz + '.part'
+    tmp = tempfile.mkdtemp(dir=workdir)
+    try:
+        if zipfile.is_zipfile(cbr):
+            shutil.copyfile(cbr, part)     # a zip with the wrong extension
+            how = 'renamed zip'
+        else:
+            why = unpack(cbr, tmp)
+            if why:
+                return 'corrupt', 'could not unpack: %s - left alone' % why
+            if not repack(tmp, part):
+                return 'corrupt', 'no pages inside - left alone'
+            how = 'repacked'
+        with zipfile.ZipFile(part) as z:
+            if z.testzip() is not None or not any(n.lower().endswith(PAGE_EXTENSIONS) for n in z.namelist()):
+                return 'failed', 'the new .cbz did not check out; the .cbr is untouched'
+        os.rename(part, cbz)
+        set_location(db, row['IssueID'], new_location, os.path.getsize(cbz))
+        try:
+            os.remove(cbr)
+        except OSError as e:
+            if e.errno != errno.EBUSY:
+                raise
+            os.rename(cbr, cbr + '.delete')     # the NAS keeps it open: delete it later
+            how += ', old .cbr locked so renamed to .delete'
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if os.path.exists(part):
+            os.remove(part)
+
+    try:
+        tagged = tag_from_db(db, row['IssueID'], row['ComicID'])
+    except Exception as e:
+        return 'untagged', '%s, but tagging failed: %s' % (how, e)
+    return ('converted', '%s and tagged from mylar.db' % how) if tagged else ('untagged', '%s, but not tagged' % how)
+
+
 def stray_cbrs(library, known):
     for d, _, files in os.walk(library):
         for f in files:
@@ -134,6 +247,8 @@ def main():
     ap.add_argument('--run', action='store_true', help='convert the files (without it, only lists what would be done)')
     ap.add_argument('--limit', type=int, help='stop after this many conversions')
     ap.add_argument('--comic', help='only this ComicID')
+    ap.add_argument('--local', action='store_true',
+                    help='convert here and tag from mylar.db: no ComicVine calls, Mylar need not be running')
     ap.add_argument('--pause', type=float, default=5, help='seconds between issues, to spare the ComicVine API (default 5)')
     ap.add_argument('--db', default=os.path.join(REPO, 'mylar.db'))
     ap.add_argument('--mylar-url', default='http://localhost:8090')
@@ -159,10 +274,15 @@ def main():
         print('Dry run - nothing changed. Add --run to convert.')
         return
 
-    try:
-        urllib.request.urlopen(a.mylar_url, timeout=10).read()
-    except Exception as e:
-        sys.exit('Mylar is not reachable at %s: %s' % (a.mylar_url, e))
+    if a.local:
+        missing = [t for t in ('unrar', '7z') if shutil.which(t) is None]
+        if missing:
+            sys.exit('--local needs %s on the PATH' % ' and '.join(missing))
+    else:
+        try:
+            urllib.request.urlopen(a.mylar_url, timeout=10).read()
+        except Exception as e:
+            sys.exit('Mylar is not reachable at %s: %s' % (a.mylar_url, e))
     print('Database backed up to %s' % backup_db(a.db))
 
     os.makedirs(os.path.dirname(a.report), exist_ok=True)
@@ -176,7 +296,7 @@ def main():
         for r in rows:
             if a.limit and done >= a.limit:
                 break
-            result, detail = convert(db, r, a.mylar_url)
+            result, detail = convert_local(db, r) if a.local else convert(db, r, a.mylar_url)
             counts[result] = counts.get(result, 0) + 1
             out.writerow([datetime.datetime.now().isoformat(timespec='seconds'), result, r['IssueID'], r['ComicID'],
                           r['ComicName'], r['Issue_Number'], os.path.join(r['ComicLocation'], r['Location']), detail])
@@ -184,7 +304,8 @@ def main():
             print('%-9s %s #%s - %s' % (result, r['ComicName'], r['Issue_Number'], detail))
             if result not in ('missing', 'skipped', 'corrupt'):
                 done += 1
-                time.sleep(a.pause)
+                if not a.local:
+                    time.sleep(a.pause)
 
     print('Done: ' + ', '.join('%s %d' % kv for kv in sorted(counts.items())))
     print('Report: %s' % a.report)

@@ -1,7 +1,10 @@
 """utilities/cbr2cbz.py swaps an issue's .cbr for the tagged .cbz Mylar makes, and changes nothing else."""
+import errno
 import importlib.util
 import os
+import shutil
 import sqlite3
+import subprocess
 import zipfile
 
 import pytest
@@ -145,3 +148,95 @@ def test_zero_filled_file_is_reported_without_asking_mylar(lib, monkeypatch):
     assert cbr2cbz.convert(db, _row(db), 'http://mylar')[0] == 'corrupt'
     assert calls == []
     assert (folder / 'Saga 013 (2013).cbr').exists()
+
+
+# --local: convert here and tag from mylar.db, without Mylar or ComicVine
+
+@pytest.fixture
+def local_lib(tmp_path):
+    folder = tmp_path / 'Image' / 'Saga (2012)'
+    folder.mkdir(parents=True)
+    db = sqlite3.connect(':memory:')
+    db.row_factory = sqlite3.Row
+    db.execute('CREATE TABLE comics (ComicID TEXT, ComicName TEXT, ComicYear TEXT, ComicPublisher TEXT, ComicLocation TEXT)')
+    db.execute('CREATE TABLE issues (IssueID TEXT, ComicID TEXT, ComicName TEXT, Issue_Number TEXT, IssueName TEXT,'
+               ' IssueDate TEXT, Location TEXT, ComicSize INTEGER, Status TEXT)')
+    db.execute("INSERT INTO comics VALUES ('46568', 'Saga', '2012', 'Image', ?)", [str(folder)])
+    db.execute("INSERT INTO issues VALUES ('421660', '46568', 'Saga', '13', 'Chapter Thirteen', '2013-08-01',"
+               " 'Saga 013 (2013).cbr', 100, 'Downloaded')")
+    db.commit()
+    return folder, db
+
+
+def _pages_dir(path, n=3):
+    path.mkdir()
+    for i in range(n):
+        (path / ('%03d.jpg' % i)).write_bytes(b'page%d' % i)
+    return path
+
+
+def _comicinfo(cbz):
+    with zipfile.ZipFile(cbz) as z:
+        return z.read('ComicInfo.xml').decode()
+
+
+@pytest.mark.unit
+def test_local_zip_named_cbr_becomes_a_tagged_cbz(local_lib):
+    folder, db = local_lib
+    with zipfile.ZipFile(folder / 'Saga 013 (2013).cbr', 'w') as z:
+        z.writestr('001.jpg', b'x')
+    assert cbr2cbz.convert_local(db, _row(db))[0] == 'converted'
+    cbz = folder / 'Saga 013 (2013).cbz'
+    assert not (folder / 'Saga 013 (2013).cbr').exists()
+    assert '[Issue ID 421660]' in _comicinfo(cbz)
+    assert _issue(db) == ('Saga 013 (2013).cbz', os.path.getsize(cbz), 'Downloaded')
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(shutil.which('7z') is None, reason='needs 7z')
+def test_local_7z_archive_is_repacked_with_every_page(local_lib, tmp_path):
+    folder, db = local_lib
+    src = _pages_dir(tmp_path / 'pages')
+    subprocess.run(['7z', 'a', '-t7z', str(folder / 'Saga 013 (2013).cbr'), str(src / '*')], check=True, capture_output=True)
+    assert cbr2cbz.convert_local(db, _row(db)) == ('converted', 'repacked and tagged from mylar.db')
+    with zipfile.ZipFile(folder / 'Saga 013 (2013).cbz') as z:
+        assert [n for n in z.namelist() if n.endswith('.jpg')] == ['000.jpg', '001.jpg', '002.jpg']
+        assert z.read('001.jpg') == b'page1'
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(shutil.which('unrar') is None, reason='needs unrar')
+def test_local_unreadable_rar_is_left_alone(local_lib):
+    folder, db = local_lib
+    cbr = folder / 'Saga 013 (2013).cbr'
+    cbr.write_bytes(b'Rar!\x1a\x07\x00 not really a rar')
+    assert cbr2cbz.convert_local(db, _row(db))[0] == 'corrupt'
+    assert cbr.read_bytes() == b'Rar!\x1a\x07\x00 not really a rar'
+    assert sorted(os.listdir(folder)) == ['Saga 013 (2013).cbr']
+    assert _issue(db) == ('Saga 013 (2013).cbr', 100, 'Downloaded')
+
+
+@pytest.mark.unit
+def test_local_archive_without_pages_is_left_alone(local_lib, monkeypatch, tmp_path):
+    folder, db = local_lib
+    (folder / 'Saga 013 (2013).cbr').write_bytes(b'Rar!\x1a\x07\x00')
+    monkeypatch.setattr(cbr2cbz, 'unpack', lambda src, dest: open(os.path.join(dest, 'readme.txt'), 'w').close())
+    assert cbr2cbz.convert_local(db, _row(db))[0] == 'corrupt'
+    assert sorted(os.listdir(folder)) == ['Saga 013 (2013).cbr']
+
+
+@pytest.mark.unit
+def test_local_locked_cbr_is_renamed_for_later_deletion(local_lib, monkeypatch):
+    folder, db = local_lib
+    with zipfile.ZipFile(folder / 'Saga 013 (2013).cbr', 'w') as z:
+        z.writestr('001.jpg', b'x')
+    real_remove = os.remove
+
+    def busy(path):
+        if path.endswith('.cbr'):
+            raise OSError(errno.EBUSY, 'Resource busy')
+        real_remove(path)
+    monkeypatch.setattr(cbr2cbz.os, 'remove', busy)
+    result, detail = cbr2cbz.convert_local(db, _row(db))
+    assert result == 'converted' and '.delete' in detail
+    assert sorted(os.listdir(folder)) == ['Saga 013 (2013).cbr.delete', 'Saga 013 (2013).cbz']
