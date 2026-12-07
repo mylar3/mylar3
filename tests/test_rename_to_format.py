@@ -121,3 +121,13 @@ def test_case_only_rename_goes_through_a_temporary_name(tmp_path):
     (tmp_path / 'hulk 001.cbz').write_bytes(b'x')
     rtf.rename(str(tmp_path / 'hulk 001.cbz'), str(tmp_path / 'Hulk 001.cbz'))
     assert os.listdir(tmp_path) == ['Hulk 001.cbz']
+
+
+@pytest.mark.unit
+def test_top_level_comicinfo_wins_over_one_in_a_subfolder(tmp_path):
+    p = tmp_path / 'a.cbz'
+    with zipfile.ZipFile(p, 'w') as z:
+        z.writestr('Release Folder/ComicInfo.xml', '<ComicInfo><Notes>Scraped from Amazon</Notes></ComicInfo>')
+        z.writestr('001.jpg', b'x')
+        z.writestr('ComicInfo.xml', '<ComicInfo><Notes>Tagged [Issue ID 42]</Notes></ComicInfo>')
+    assert rtf.comicinfo(str(p)) == (1, '42')

@@ -87,7 +87,9 @@ def comicinfo(path):
         with zipfile.ZipFile(path) as z:
             names = z.namelist()
             pages = sum(1 for n in names if n.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.gif')))
-            xml = next((n for n in names if os.path.basename(n).lower() == 'comicinfo.xml'), None)
+            # the top-level ComicInfo.xml is the one readers use; scene releases may carry an old one in a subfolder
+            infos = sorted((n for n in names if os.path.basename(n).lower() == 'comicinfo.xml'), key=lambda n: n.count('/'))
+            xml = infos[0] if infos else None
             text = z.read(xml).decode('utf-8', 'ignore') if xml else ''
     except (zipfile.BadZipFile, OSError, KeyError):
         return None
