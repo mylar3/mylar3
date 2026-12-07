@@ -86,6 +86,27 @@ def provider_http_problem(status_code):
         return 'Unavailable Indexer (HTTP %s)' % status_code
     return None
 
+def numbered_booktype(booktype, comicid):
+    """The book type to search with: a 'One-Shot' series with more than one issue is searched as 'Print'.
+
+    A one-shot is searched by name and year alone, without an issue number. ComicVine's type guess is
+    sometimes wrong for a whole run (eg. Ghost Rider (2022), 21 issues, typed One-Shot): every issue then
+    grabs whatever matches the name - often a collected edition - and the download is filed as a duplicate
+    of issue #1, leaving the issue Snatched for good.
+    """
+    if booktype != 'One-Shot' or comicid in (None, ''):
+        return booktype
+    try:
+        row = db.DBConnection().selectone('SELECT count(*) AS n FROM issues WHERE ComicID=?', [str(comicid)]).fetchone()
+    except Exception as e:
+        logger.fdebug('[SEARCH] Unable to count the issues of ComicID %s: %s' % (comicid, e))
+        return booktype
+    if row is not None and row['n'] > 1:
+        logger.fdebug('[SEARCH] ComicID %s is typed One-Shot but has %s issues - searching by issue number.' % (comicid, row['n']))
+        return 'Print'
+    return booktype
+
+
 def search_init(
     ComicName,
     IssueNumber,
@@ -115,6 +136,7 @@ def search_init(
 ):
 
     mylar.COMICINFO = []
+    booktype = numbered_booktype(booktype, ComicID)
     #unaltered_ComicName = None
     #if filesafe:
     #    if filesafe != ComicName and smode != 'want_ann':
@@ -2174,7 +2196,7 @@ def _searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                             seriesyear = xr['SeriesYear']
                             comicid = xr['ComicID']
                             issueid = xr['IssueID']
-                            booktype = xr['booktype']
+                            booktype = numbered_booktype(xr['booktype'], comicid)
                             searchmode = xr['searchmode']
 
                             current_prov = last_run_check(check=True, provider=x['site'])
@@ -2256,7 +2278,7 @@ def _searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                                        'StoreDate': xr['StoreDate'],
                                        'IssueDate': xr['IssueDate'],
                                        'digitaldate': xr['DigitalDate'],
-                                       'booktype': xr['booktype'],
+                                       'booktype': booktype,
                                        'ignore_booktype': xr['ignore_booktype'],
                                        'SeriesYear': xr['SeriesYear'],
                                        'ComicVersion': xr['ComicVersion'],
