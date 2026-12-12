@@ -35,6 +35,7 @@ import locale
 import re
 import random
 
+from mylar.searchqueue import SearchQueue
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
@@ -153,7 +154,7 @@ JD2POOL = None
 SNATCHED_QUEUE = queue.Queue()
 NZB_QUEUE = queue.Queue()
 PP_QUEUE = queue.Queue()
-SEARCH_QUEUE = queue.Queue()
+SEARCH_QUEUE = SearchQueue()  # requested searches run before the bulk Wanted sweep
 DDL_QUEUE = queue.Queue()
 JD2_QUEUE = queue.Queue()
 RETURN_THE_NZBQUEUE = queue.Queue()

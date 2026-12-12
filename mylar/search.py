@@ -2043,7 +2043,7 @@ def _searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                             '[TIER1] Adding: %s #%s [ComicID:%s / IssueiD: %s][ %s >= %s]'
                             % (comicname, result['Issue_Number'], result['ComicID'], result['IssueID'], DateAdded, mylar.SEARCH_TIER_DATE)
                         )
-                        mylar.SEARCH_QUEUE.put(
+                        mylar.SEARCH_QUEUE.put_bulk(
                             {
                                 'comicname': comicname,
                                 'seriesyear': SeriesYear,
@@ -2132,6 +2132,10 @@ def _searchforissue(issueid=None, new=False, rsschecker=None, manual=False):
                     # log it regardless..
                     logger.exception(tracebackline)
                     continue
+
+            if not rsschecker and hasattr(mylar.SEARCH_QUEUE, 'lane_sizes'):
+                requested, bulk = mylar.SEARCH_QUEUE.lane_sizes()
+                logger.info('[SEARCH-QUEUE] %s requested search(es) waiting, then %s Wanted issue(s) from the sweep' % (requested, bulk))
 
             if rsschecker:
                 provider_list = provider_order()
