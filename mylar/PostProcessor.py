@@ -199,6 +199,41 @@ def reset_pack_issues(row):
     return reset
 
 
+def reset_unfiled_pack_issues(nzb_name, issueid=None):
+    """After a DDL download has been post-processed, any issue it was grabbed for that is still Snatched wasn't
+    in it (eg. a pack missing a few issues, or a pack of another volume). Those used to stay Snatched forever,
+    never searched again. Mark the download as failed (one failed entry per download, which stops it being
+    grabbed again for any issue) and put them back to Wanted (searched again with automatic failed handling on). Returns their IssueIDs."""
+    if issueid is None or not str(issueid).isdigit():
+        m = DDL_ISSUEID.search(nzb_name or '')
+        if m is None:
+            return []
+        issueid = m.group(1)
+    myDB = db.DBConnection()
+    grab = myDB.selectone("SELECT ID FROM ddl_info WHERE issueid=? ORDER BY updated_date DESC", [str(issueid)]).fetchone()
+    if grab is None:
+        return []
+    rows = myDB.select("SELECT IssueID, NZBName, AltNZBName, PROVIDER, ID, OneOff FROM nzblog"
+                       " WHERE ID=? AND PROVIDER LIKE 'DDL%'", [str(grab['ID'])])
+    reset = []
+    for r in rows or []:
+        issue = None
+        for table in ('issues', 'annuals'):
+            issue = myDB.selectone("SELECT ComicID, Status FROM %s WHERE IssueID=?" % table, [r['IssueID']]).fetchone()
+            if issue is not None:
+                break
+        if issue is None or issue['Status'] != 'Snatched':
+            continue
+        row = dict(r)
+        row['ComicID'] = issue['ComicID']
+        fail_snatched_download(row, '%s did not contain this issue' % nzb_name)
+        reset.append(r['IssueID'])
+    if reset:
+        logger.info('[POST-PROCESSING] %s did not contain %s of the issues it was grabbed for - set back to Wanted: %s'
+                    % (nzb_name, len(reset), ', '.join(reset)))
+    return reset
+
+
 def retry_or_fail_snatched_download(row, reason):
     """The first time a snatched download fails, send the same download to a blackhole client again (see
     retry_download.resend); after that - or when it can't be sent again - mark it as failed with
@@ -767,7 +802,13 @@ class PostProcessor(object):
                                 % (self.module, PP_LOCK_WAIT // 60, self.nzb_name))
                     self.valreturn.append({"self.log": self.log, "mode": 'stop'})
                     return self.queue.put(self.valreturn)
-            return self._process()
+            result = self._process()
+            if self.ddl and mylar.CONFIG.FAILED_DOWNLOAD_HANDLING and self.failed_files == 0:
+                try:
+                    reset_unfiled_pack_issues(self.nzb_name, self.issueid)
+                except Exception as e:
+                    logger.warn('%s Unable to reset issues missing from %s: %s' % (self.module, self.nzb_name, e))
+            return result
         except Exception as e:
             logger.error('%s Post-processing of %s [%s] failed unexpectedly: %s' % (self.module, self.nzb_name, self.nzb_folder, e))
             logger.error(traceback.format_exc())

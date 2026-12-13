@@ -781,10 +781,16 @@ class Api(object):
             self.id = kwargs['id']
 
         myDB = db.DBConnection()
+        row = myDB.selectone('SELECT ComicID FROM issues WHERE IssueID=?', [self.id]).fetchone()
+        if row is None:
+            self.data = self._failureResponse('IssueID %s not found.' % self.id)
+            return
         controlValueDict = {'IssueID': self.id}
         newValueDict = {'Status': 'Wanted'}
         myDB.upsert("issues", newValueDict, controlValueDict)
-        search.searchforissue(self.id)
+        # Hand it to the search queue's priority lane and return. Searching here held the API call open for the
+        # whole search (minutes) whenever no other search happened to be running.
+        mylar.SEARCH_QUEUE.put({'issueid': self.id, 'comicid': row['ComicID']})
 
     def _unqueueIssue(self, **kwargs):
         if 'id' not in kwargs:

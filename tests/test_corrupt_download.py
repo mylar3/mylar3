@@ -275,3 +275,86 @@ def test_annual_listed_as_its_own_series_and_as_an_annual_is_reset_in_both(env):
                 for t in ('issues', 'annuals')]
     assert statuses == ['Wanted', 'Wanted']
     assert mylar.SEARCH_QUEUE.get_nowait() == {'issueid': '1053531', 'comicid': '157937'}
+
+
+# -- queueIssue API only queues the search --------------------------------------------------------
+
+@pytest.mark.unit
+def test_api_queue_issue_queues_without_searching(env, monkeypatch):
+    from mylar import api, search
+
+    def no_inline_search(*a, **k):
+        raise AssertionError('queueIssue must not search inside the API call')
+    monkeypatch.setattr(search, 'searchforissue', no_inline_search)
+    env.db.action("UPDATE issues SET Status='Skipped' WHERE IssueID='460311'")
+    a = api.Api()
+    a._queueIssue(id='460311')
+    assert _status(env) == 'Wanted'
+    assert mylar.SEARCH_QUEUE.get_nowait() == {'issueid': '460311', 'comicid': '71'}
+
+
+@pytest.mark.unit
+def test_api_queue_issue_unknown_id(env):
+    import json
+    from mylar import api
+    a = api.Api()
+    a._queueIssue(id='999999')
+    assert json.loads(a.data)['success'] is False
+    assert mylar.SEARCH_QUEUE.empty()
+
+
+# -- issues a DDL pack was grabbed for but didn't contain ------------------------------------------
+
+@pytest.fixture
+def pack(env):
+    env.db.action('CREATE TABLE ddl_info (ID TEXT, issueid TEXT, updated_date TEXT, status TEXT)')
+    env.db.action("INSERT INTO ddl_info VALUES ('73', '451741', '2026-12-08 06:19', 'Completed')")
+    # Adventures of Superman (2013): the pack was grabbed for #1-17 but only held #1-11
+    for issueid, num, status in (('451741', '1', 'Downloaded'), ('451753', '12', 'Snatched'), ('451754', '13', 'Snatched'),
+                                 ('451760', '14', 'Wanted')):
+        env.db.action("INSERT INTO issues VALUES (?, '62344', 'Adventures of Superman', ?, ?)", [issueid, num, status])
+        env.db.action("INSERT INTO nzblog VALUES (?, 'Adventures.of.Superman.1.(2013)', NULL, 'DDL(GetComics)', '73', NULL, NULL)",
+                      [issueid])
+    return env
+
+
+def _issue_status(env, issueid):
+    return env.db.selectone('SELECT Status FROM issues WHERE IssueID=?', [issueid]).fetchone()['Status']
+
+
+@pytest.mark.unit
+def test_issues_missing_from_a_pack_are_failed_and_searched_again(pack):
+    reset = PostProcessor.reset_unfiled_pack_issues('Adventures of Superman #1 - 51 (2013-2014)[__451741__]')
+    assert sorted(reset) == ['451753', '451754']
+    assert [_issue_status(pack, i) for i in ('451741', '451753', '451754', '451760')] == \
+        ['Downloaded', 'Wanted', 'Wanted', 'Wanted']
+    failed = pack.db.select("SELECT ID, Provider, Status FROM failed")
+    assert [tuple(r) for r in failed] == [('73', 'DDL(GetComics)', 'Failed')]     # one entry blocks the whole pack
+    queued = sorted(mylar.SEARCH_QUEUE.get_nowait()['issueid'] for _ in range(2))
+    assert queued == ['451753', '451754'] and mylar.SEARCH_QUEUE.empty()
+
+
+@pytest.mark.unit
+def test_pack_reset_does_nothing_without_a_ddl_grab(pack):
+    assert PostProcessor.reset_unfiled_pack_issues('Some Comic 001 (2020)') == []
+    assert _issue_status(pack, '451753') == 'Snatched'
+
+
+@pytest.mark.unit
+def test_pack_reset_runs_after_a_clean_ddl_run_only(pack, monkeypatch):
+    calls = []
+    monkeypatch.setattr(PostProcessor, 'reset_unfiled_pack_issues', lambda name, issueid=None: calls.append(name))
+    monkeypatch.setattr(PostProcessor.PostProcessor, '_process', lambda self: None)
+    p = object.__new__(PostProcessor.PostProcessor)
+    p.nzb_name, p.nzb_folder, p.issueid, p.module, p.log = 'Pack[__451741__]', '/tmp', None, '[PP]', ''
+    p.apicall, p._owns_lock, p.valreturn = False, False, []
+    p.queue = PostProcessor._ResultQueue(queue.Queue())
+    p.ddl, p.failed_files = True, 1
+    p.Process()
+    assert calls == []                 # a file failed to move - don't blame the pack
+    p.failed_files = 0
+    p.Process()
+    assert calls == ['Pack[__451741__]']
+    p.ddl = False
+    p.Process()
+    assert calls == ['Pack[__451741__]']
