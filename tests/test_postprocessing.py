@@ -376,3 +376,117 @@ def test_recently_written_file_is_waited_for_once(tmp_path, monkeypatch):
 def test_missing_file_is_not_waited_for(tmp_path, monkeypatch):
     monkeypatch.setattr(pp_module.time, 'sleep', lambda s: pytest.fail('waited for a missing file'))
     pp_module.wait_while_being_written(str(tmp_path / 'gone.cbz'))
+
+
+# -- folder monitor holds the lock -------------------------------------------------------------
+
+@pytest.fixture
+def monitor(cfg, monkeypatch):
+    cfg.CHECK_FOLDER = str(cfg.dir / 'process')
+    monkeypatch.setattr(mylar, 'IMPORTLOCK', False, raising=False)
+    monkeypatch.setattr(helpers, 'job_management', lambda **kw: None)
+    runs = []
+
+    def fake_process(self):
+        runs.append(mylar.APILOCK)      # lock state while the check is running
+    monkeypatch.setattr(pp_module.PostProcessor, 'Process', fake_process)
+    return runs
+
+
+@pytest.mark.unit
+def test_folder_check_holds_the_lock_while_it_runs(monitor):
+    pp_module.FolderCheck().run()
+    assert monitor == [True]
+    assert mylar.APILOCK is False
+
+
+@pytest.mark.unit
+def test_folder_check_skips_when_another_run_holds_the_lock(monitor):
+    mylar.APILOCK = True
+    assert pp_module.FolderCheck().run() == {'status': 'IN PROGRESS'}
+    assert monitor == [] and mylar.APILOCK is True
+
+
+@pytest.mark.unit
+def test_folder_check_releases_the_lock_after_a_crash(monitor, monkeypatch):
+    def boom(self):
+        raise RuntimeError('boom')
+    monkeypatch.setattr(pp_module.PostProcessor, 'Process', boom)
+    with pytest.raises(RuntimeError):
+        pp_module.FolderCheck().run()
+    assert mylar.APILOCK is False
+
+
+@pytest.mark.unit
+def test_overlapping_folder_checks_never_run_together(monitor, monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow(self):
+        started.set()
+        release.wait(5)
+    monkeypatch.setattr(pp_module.PostProcessor, 'Process', slow)
+    first = threading.Thread(target=pp_module.FolderCheck().run)
+    first.start()
+    assert started.wait(5)
+    assert pp_module.FolderCheck().run() == {'status': 'IN PROGRESS'}   # the next scheduled check
+    release.set()
+    first.join(5)
+    assert mylar.APILOCK is False
+
+
+# -- a failed move drops the metatagging copy ----------------------------------------------------
+
+@pytest.mark.unit
+def test_failed_move_drops_the_metatagging_copy(cfg):
+    work = os.path.join(cfg.CACHE_DIR, 'mylar_abc123')
+    os.makedirs(work)
+    open(os.path.join(work, 'Captain America 418 (1993).cbz'), 'wb').write(b'PK' + b'x' * 100)
+    p = object.__new__(pp_module.PostProcessor)
+    p.module, p.log, p.nzb_folder = '[PP]', '', str(cfg.dir / 'process')
+    p.drop_meta_copy(work)
+    assert not os.path.exists(work)
+
+
+@pytest.mark.unit
+def test_drop_meta_copy_leaves_other_folders_alone(cfg):
+    download = cfg.dir / 'process' / 'mylar_lookalike'
+    download.mkdir(parents=True)
+    (download / 'Saga 001.cbz').write_bytes(b'PK')
+    p = object.__new__(pp_module.PostProcessor)
+    p.module, p.log, p.nzb_folder = '[PP]', '', str(cfg.dir / 'process')
+    p.drop_meta_copy(str(download))
+    assert (download / 'Saga 001.cbz').exists()
+
+
+# -- refreshing a series only when it could find the issue ---------------------------------------
+
+@pytest.fixture
+def issuedb(monkeypatch, tmp_path):
+    from mylar import db
+    monkeypatch.setattr(mylar, 'DATA_DIR', str(tmp_path))
+    myDB = db.DBConnection()
+    myDB.action('CREATE TABLE issues (IssueID TEXT, ComicID TEXT, Int_IssueNumber INTEGER, IssueDate TEXT)')
+    myDB.action('CREATE TABLE annuals (IssueID TEXT, ComicID TEXT, Int_IssueNumber INTEGER, IssueDate TEXT, Deleted INTEGER)')
+    for n in range(1, 18):      # Adventures of Superman (2013) #1-17
+        myDB.action("INSERT INTO issues VALUES (?, '62344', ?, ?)", [str(n), n * 1000, '2014-%02d-01' % min(n, 12)])
+    yield myDB
+    db.close_thread_connections()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('int_issue, year, expected', [
+    (436000, '1988', False),    # an old issue of another volume - the refresh can never find it
+    (436000, None, True),       # no year to rule it out
+    (18000, '2014', True),      # the next issue - a refresh may well find it
+    (17000, '2014', False),     # within the known run: a refresh won't add it
+    (5000, None, False),
+    (None, '2014', False),
+])
+def test_refresh_could_find_issue(issuedb, int_issue, year, expected):
+    assert pp_module.refresh_could_find_issue(issuedb, '62344', int_issue, year) is expected
+
+
+@pytest.mark.unit
+def test_refresh_for_a_series_with_no_issues_loaded(issuedb):
+    assert pp_module.refresh_could_find_issue(issuedb, '99999', 1000, '2026') is True

@@ -305,6 +305,35 @@ def cover_year_matches(isc, file_year):
 DOWNLOAD_FOLDER_ID = re.compile(r' - (\d+)$')
 
 
+def refresh_could_find_issue(myDB, comicid, int_issue, file_year=None, annual=False):
+    """Whether refreshing a series from ComicVine could turn up the issue a file claims to be.
+
+    Only a newer issue than any we know of can appear on a refresh: a higher number than the series'
+    latest, and not from a year before its latest release. Anything else (eg. Adventures of Superman
+    #436 (1988) checked against the 2013 volume) would refresh the series on every folder check and
+    never find it."""
+    if int_issue is None:
+        return False
+    if annual:
+        row = myDB.selectone('SELECT MAX(Int_IssueNumber), MAX(IssueDate) FROM annuals WHERE ComicID=? AND NOT Deleted',
+                             [comicid]).fetchone()
+    else:
+        row = myDB.selectone('SELECT MAX(Int_IssueNumber), MAX(IssueDate) FROM issues WHERE ComicID=?', [comicid]).fetchone()
+    latest_int, latest_date = (row[0], row[1]) if row else (None, None)
+    if latest_int is None:
+        return True     # no issues loaded yet - a refresh is the only way to get them
+    try:
+        if int(int_issue) <= int(latest_int):
+            return False
+    except (TypeError, ValueError):
+        return False
+    latest_year = str(latest_date or '')[:4]
+    if file_year and latest_year.isdigit() and str(file_year)[:4].isdigit():
+        if int(str(file_year)[:4]) < int(latest_year):
+            return False
+    return True
+
+
 def issueid_from_download_folder(sub):
     """JD2 / DDL downloads land in '<series> #<n> (<year>) - <ddl id>' - map that folder back to the IssueID it
     was downloaded for, so the folder monitor knows which issue the file is even when its name is mislabelled."""
@@ -719,6 +748,12 @@ class PostProcessor(object):
             logger.fdebug('%s[%s] Failed to remove directory - Processing will continue, but manual removal is necessary' % (self.module,e))
             self._log('Failed to remove temporary directory')
 
+
+    def drop_meta_copy(self, odir):
+        """Remove the metatagging work folder (cache/mylar_*) after a failed move. Each one holds a full copy
+        of the comic, and nothing else ever cleans them up."""
+        if mylar.CONFIG.ENABLE_META and is_meta_cache_dir(odir):
+            self.tidyup(odir, True, cacheonly=True)
 
     def Process(self):
         """Run post-processing. Whatever happens inside, the API lock taken for this run is
@@ -1421,6 +1456,10 @@ class PostProcessor(object):
                                 try:
                                     logger.fdebug('%s No corresponding issue #%s found for %s' % (module, temploc, cs['ComicID']))
                                 except Exception:
+                                    continue
+                                if not refresh_could_find_issue(myDB, cs['ComicID'], fcdigit, watchmatch.get('issue_year'), annchk == 'yes'):
+                                    logger.fdebug('%s Issue #%s can\'t be a new issue of %s [%s] - not refreshing the series.'
+                                                  % (module, temploc, cs['ComicName'], cs['ComicID']))
                                     continue
                                 #check the last refresh date of the series, and if > than an hr try again:
                                 c_date = cs['LastUpdated']
@@ -3548,6 +3587,7 @@ class PostProcessor(object):
                     self._log("Post-Processing ABORTED.")
                     logger.error('%s Failed to %s %s: %s' % (module, mylar.CONFIG.FILE_OPTS, src, e))
                     logger.error('%s Post-Processing ABORTED' % module)
+                    self.drop_meta_copy(odir)
                     self.valreturn.append({"self.log": self.log,
                                            "mode": 'stop'})
                     return self.queue.put(self.valreturn)
@@ -3581,6 +3621,7 @@ class PostProcessor(object):
                 except Exception as e:
                     logger.error('%s Failed to %s %s: %s' % (module, mylar.CONFIG.FILE_OPTS, src, e))
                     logger.error('%s Post-Processing ABORTED.' %module)
+                    self.drop_meta_copy(odir)
                     self.failed_files +=1
                     self.valreturn.append({"self.log": self.log,
                                            "mode": 'stop'})
@@ -3865,13 +3906,19 @@ class FolderCheck():
             mylar.MONITOR_STATUS = 'Paused'
             helpers.job_management(write=True)
         else:
-            if mylar.APILOCK is True:
+            # Hold the post-processing lock for the whole check. Only checking it let a slow check overlap the
+            # next scheduled one (or an API/DDL run): both then processed the same files at once and their
+            # moves collided.
+            if not _acquire_apilock():
                 logger.info('%s Unable to initiate folder monitor as another process is currently using it or using post-processing.' % self.module)
                 return {'status': 'IN PROGRESS'}
-            helpers.job_management(write=True, job='Folder Monitor', current_run=helpers.utctimestamp(), status='Running')
-            mylar.MONITOR_STATUS = 'Running'
-            logger.info('%s Checking folder %s for newly snatched downloads' % (self.module, mylar.CONFIG.CHECK_FOLDER))
-            PostProcess = PostProcessor('Manual Run', mylar.CONFIG.CHECK_FOLDER, queue=self.queue)
-            result = PostProcess.Process()
-            logger.info('%s Finished checking for newly snatched downloads' % self.module)
-            helpers.job_management(write=True, job='Folder Monitor', last_run_completed=helpers.utctimestamp(), status='Waiting')
+            try:
+                helpers.job_management(write=True, job='Folder Monitor', current_run=helpers.utctimestamp(), status='Running')
+                mylar.MONITOR_STATUS = 'Running'
+                logger.info('%s Checking folder %s for newly snatched downloads' % (self.module, mylar.CONFIG.CHECK_FOLDER))
+                PostProcess = PostProcessor('Manual Run', mylar.CONFIG.CHECK_FOLDER, queue=self.queue)
+                PostProcess.Process()
+                logger.info('%s Finished checking for newly snatched downloads' % self.module)
+            finally:
+                mylar.APILOCK = False
+                helpers.job_management(write=True, job='Folder Monitor', last_run_completed=helpers.utctimestamp(), status='Waiting')
