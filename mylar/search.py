@@ -62,8 +62,24 @@ import threading
 PROVIDER_TIMEOUT = (30, 90)
 
 
+LOGIN_REDIRECT = ('redirected to the login page - the API key or user ID (UID) for this provider was not'
+                  ' accepted (the UID is the numeric user id, not the username)')
+
+
+def sent_to_login(response):
+    """True if the indexer redirected the request to its website login page instead of answering it.
+
+    Some indexers (eg. althub) do this, rather than returning a newznab error, when a download link's key or
+    user id is not recognised; the login page may then be blocked by Cloudflare, so it arrives as a 403."""
+    urls = [getattr(h, 'headers', {}).get('location', '') or '' for h in (getattr(response, 'history', None) or [])]
+    urls.append(getattr(response, 'url', '') or '')
+    return any(re.search(r'/login\b', u, re.I) for u in urls if isinstance(u, str))
+
+
 def nzb_download_problem(response):
     """Why a downloaded 'nzb' is unusable, or None if it looks like a real nzb."""
+    if sent_to_login(response):
+        return '%s (HTTP %s)' % (LOGIN_REDIRECT, response.status_code)
     if response.status_code != 200:
         return 'HTTP %s' % response.status_code
     raw = response.content[:4096].lstrip()
@@ -76,10 +92,12 @@ def nzb_download_problem(response):
     return 'response is not an nzb file'
 
 
-def provider_http_problem(status_code):
+def provider_http_problem(status_code, response=None):
     """Reason to temporarily block a provider for this HTTP status, or None if the response is usable."""
+    if response is not None and sent_to_login(response):
+        return 'Access denied: %s (HTTP %s)' % (LOGIN_REDIRECT, status_code)
     if status_code in (401, 403):
-        return 'Access denied (HTTP %s) - check the API key for this provider' % status_code
+        return 'Access denied (HTTP %s) - check the API key and user ID (UID) for this provider' % status_code
     if status_code == 429:
         return 'Rate limited (HTTP 429)'
     if status_code == 404 or status_code >= 500:
@@ -1253,7 +1271,7 @@ def NZB_SEARCH(
                         logger.warn('Aborting search due to Provider unavailability')
                         is_info['foundc']['status'] = False
                         break
-                    blocked = provider_http_problem(r.status_code)
+                    blocked = provider_http_problem(r.status_code, r)
                     if blocked:
                         logger.warn(
                             'Unable to retrieve search results from %s [Status Code returned: %s] - %s'
@@ -3166,7 +3184,7 @@ def searcher(
         if nzb_problem:
             # an indexer error page (rate limit, bad id, ...) must not be handed to the downloader as an nzb
             logger.warn('[%s] Unable to download nzb from %s: %s' % (tmpprov, link, nzb_problem))
-            blocked = provider_http_problem(r.status_code)
+            blocked = provider_http_problem(r.status_code, r)
             if blocked:
                 helpers.disable_provider(tmpprov, blocked)
             return "sab-fail"

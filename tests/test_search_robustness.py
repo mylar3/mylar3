@@ -162,3 +162,34 @@ def test_expired_blocks_all_cleared(blocklist):
     mylar.PROVIDER_BLOCKLIST.extend([{'site': 'A', 'resume': 0, 'reason': ''}, {'site': 'A', 'resume': 0, 'reason': ''}])
     assert blocklist.block_provider_check('A') is False
     assert mylar.PROVIDER_BLOCKLIST == []
+
+
+def _response(status, url, history=(), content=b''):
+    return types.SimpleNamespace(status_code=status, url=url, content=content,
+                                 history=[types.SimpleNamespace(headers={'location': h}) for h in history])
+
+
+@pytest.mark.unit
+def test_login_redirect_names_the_key_and_uid():
+    # althub sends an unrecognised download link to /login, which Cloudflare then answers with a 403
+    r = _response(403, 'https://api.althub.co.za/login?redirect=%2Fgetnzb%2Fabc.nzb',
+                  history=['/login?redirect=%2Fgetnzb%2Fabc.nzb'])
+    assert search.sent_to_login(r)
+    for reason in (search.nzb_download_problem(r), search.provider_http_problem(r.status_code, r)):
+        assert 'login page' in reason and 'user ID (UID)' in reason
+
+
+@pytest.mark.unit
+def test_login_page_blocks_even_with_http_200():
+    r = _response(200, 'https://indexer.example/login', history=['https://indexer.example/login'],
+                  content=b'<html>sign in</html>')
+    assert search.provider_http_problem(200, r)
+    assert 'login page' in search.nzb_download_problem(r)
+
+
+@pytest.mark.unit
+def test_plain_403_mentions_uid_and_real_nzb_passes():
+    assert 'user ID (UID)' in search.provider_http_problem(403, _response(403, 'https://x/getnzb/a.nzb'))
+    ok = _response(200, 'https://x/getnzb/a.nzb', content=b'<?xml version="1.0"?><nzb></nzb>')
+    assert not search.sent_to_login(ok)
+    assert search.nzb_download_problem(ok) is None
