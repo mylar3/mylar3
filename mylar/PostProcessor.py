@@ -121,10 +121,11 @@ def fail_snatched_download(row, reason):
 
     if mylar.CONFIG.FAILED_AUTO and not row['OneOff']:
         myDB = db.DBConnection()
-        table = 'issues'
-        if myDB.selectone('SELECT 1 FROM issues WHERE IssueID=?', [issueid]).fetchone() is None:
-            table = 'annuals'
-        myDB.action("UPDATE %s SET Status='Wanted' WHERE IssueID=? AND Status='Failed'" % table, [issueid])
+        # An annual can be both its own series (issues) and an annual of its parent series (annuals) under the
+        # same IssueID. markFailed flags only one of the two, so reset both, or the other copy stays Snatched.
+        for table in ('issues', 'annuals'):
+            myDB.action("UPDATE %s SET Status='Wanted' WHERE IssueID=? AND Status IN ('Failed', 'Snatched')" % table,
+                        [issueid])
         logger.info('[FAILED-DOWNLOAD] Searching for IssueID %s again, ignoring the failed result.' % issueid)
         mylar.SEARCH_QUEUE.put({'issueid': issueid, 'comicid': comicid})
     return issueid

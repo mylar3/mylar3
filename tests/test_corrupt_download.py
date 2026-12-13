@@ -261,3 +261,17 @@ def test_old_kept_nzbs_are_pruned(retry, tmp_path):
     other.write_text('<nzb/>')
     retry_download.keep_sent_nzb(str(other), other.name, 'zzz')
     assert retry_download.kept_nzb('abc123') is None and retry_download.kept_nzb('zzz')
+
+
+@pytest.mark.unit
+def test_annual_listed_as_its_own_series_and_as_an_annual_is_reset_in_both(env):
+    # eg. Nightwing 2024 Annual #1: its own series in issues, and an annual of Nightwing in annuals
+    env.db.action("INSERT INTO issues VALUES ('1053531', '157937', 'Nightwing 2024 Annual', '1', 'Snatched')")
+    env.db.action("INSERT INTO annuals VALUES ('1053531', '92569', 'Nightwing Annual', '1', 'Snatched', 0)")
+    row = {'IssueID': '1053531', 'ComicID': '157937', 'PROVIDER': 'DDL(GetComics)', 'NZBName': 'Nightwing 2024 Annual #1',
+           'AltNZBName': None, 'ID': '337254', 'OneOff': None}
+    PostProcessor.fail_snatched_download(row, 'matched none of its issues')
+    statuses = [env.db.selectone("SELECT Status FROM %s WHERE IssueID='1053531'" % t).fetchone()['Status']
+                for t in ('issues', 'annuals')]
+    assert statuses == ['Wanted', 'Wanted']
+    assert mylar.SEARCH_QUEUE.get_nowait() == {'issueid': '1053531', 'comicid': '157937'}
