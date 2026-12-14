@@ -373,6 +373,8 @@ _CONFIG_DEFINITIONS = OrderedDict({
     'EXTERNAL_USERNAME': (str, 'DDL', None),
     'EXTERNAL_APIKEY': (str, 'DDL', None),
     'PACK_PRIORITY': (bool, 'DDL', False),
+    'DDL_ALLOW_PACKS': (bool, 'DDL', True),  # grab GetComics packs at all (a series whose Allow Packs is unticked never does)
+    'DDL_PACK_MB_PER_WANTED': (int, 'DDL', 1000),  # skip a GetComics pack bigger than this many MB per issue it would fill; 0 turns it off
     'DDL_QUERY_DELAY': (int, 'DDL', 15),
     'DDL_LOCATION': (str, 'DDL', None),
     'DDL_AUTORESUME': (bool, 'DDL', True),

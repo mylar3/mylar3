@@ -2238,39 +2238,37 @@ def issue_find_ids(ComicName, ComicID, pack, IssueNumber, pack_id):
 
     issues = {}
     issueinfo = []
-    write_valids = []  # to keep track of snatched packs already downloading so we don't re-queue/download again
 
     Int_IssueNumber = issue_number_parser(IssueNumber).asInt
     valid = False
 
+    # issues already in the library are left alone: they aren't marked Snatched for the pack, and don't count
+    # towards what it's worth grabbing it for
+    owned = ('Downloaded', 'Archived')
     ignores = []
+    wanted = 0
     for iss in pack_issues:
-       int_iss = issue_number_parser(str(iss)).asInt
-       for xb in issuelist:
-           if xb['Status'] != 'Downloaded':
-               if xb['Int_IssueNumber'] == int_iss:
-                   if Int_IssueNumber == xb['Int_IssueNumber']:
-                       valid = True
-                   issueinfo.append({'issueid':      xb['IssueID'],
-                                     'int_iss':      int_iss,
-                                     'issuenumber':  xb['Issue_Number']})
-
-                   write_valids.append({'issueid': xb['IssueID'],
-                                        'pack_id': pack_id})
-                   break
-           else:
-               ignores.append(iss)
+        int_iss = issue_number_parser(str(iss)).asInt
+        xb = next((x for x in issuelist if x['Int_IssueNumber'] == int_iss), None)
+        if xb is None:
+            continue
+        if xb['Status'] in owned:
+            ignores.append(iss)
+            continue
+        if Int_IssueNumber == xb['Int_IssueNumber']:
+            valid = True
+            wanted += 1
+        elif xb['Status'] in ('Wanted', 'Failed'):
+            wanted += 1
+        issueinfo.append({'issueid':      xb['IssueID'],
+                          'int_iss':      int_iss,
+                          'issuenumber':  xb['Issue_Number']})
 
     if ignores:
-        logger.info('[%s] These issues already exist in the pack and is already in a Downloaded state. Mark the issue as anything'
-                    'other than Wanted if you want the pack to be downloaded.' % ignores)
-
-    if valid:
-        for wv in write_valids:
-            mylar.PACK_ISSUEIDS_DONT_QUEUE[wv['issueid']] = wv['pack_id']
+        logger.info('[%s] %s of the issues in this pack are already in the library (Downloaded or Archived) and'
+                    ' are left as they are.' % (ComicName, len(ignores)))
 
     issues['issues'] = issueinfo
-    logger.fdebug('pack_issueids_dont_queue: %s' % mylar.PACK_ISSUEIDS_DONT_QUEUE)
 
     if len(issues['issues']) == len(pack_issues):
         logger.fdebug('Complete issue count of %s issues are available within this pack for %s' % (len(pack_issues), ComicName))
@@ -2279,7 +2277,16 @@ def issue_find_ids(ComicName, ComicID, pack, IssueNumber, pack_id):
 
     issues['issue_range'] = pack_issues
     issues['valid'] = valid
+    issues['wanted'] = wanted   # the issue searched for, plus the pack's other Wanted or Failed issues
+    issues['owned'] = len(ignores)
     return issues
+
+
+def hold_pack_issues(issueid_info, pack_id):
+    """Once a pack is chosen: its issues aren't queued for searches of their own while it downloads."""
+    for x in issueid_info['issues']:
+        mylar.PACK_ISSUEIDS_DONT_QUEUE[x['issueid']] = pack_id
+    logger.fdebug('pack_issueids_dont_queue: %s' % mylar.PACK_ISSUEIDS_DONT_QUEUE)
 
 def reverse_the_pack_snatch(pack_id, comicid):
     logger.info('[REVERSE UNO] Reversal of issues marked as Snatched via pack download reversing due to invalid link retrieval..')

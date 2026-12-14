@@ -45,6 +45,119 @@ def pack_years_fit(pack_years, issue_year, series_year=None):
     return any(first - 1 <= y <= last + 1 for y in wanted)
 
 
+def pack_numbers(issues):
+    """The issue numbers a pack's range covers ('#1 - 90', '#1-4', '1 - 3') as a list, or None when the range
+    can't be read."""
+    found = [int(n) for n in re.findall(r'\d+', str(issues or ''))]
+    if len(found) == 1:
+        return found
+    if len(found) == 2 and found[0] <= found[1] and found[1] - found[0] < 2000:
+        return list(range(found[0], found[1] + 1))
+    return None
+
+
+# a pack is a different series when fewer than this share of its issue numbers exist in the series. Not
+# higher: a long run is often split over several ComicVine series (Thunderbolts #1-174 is #0-81 of the 1997
+# series and the rest of a later one), and annual numbering has gaps (Thor Annual (1966) has 12 of #1-24)
+PACK_COVERAGE = 0.5
+
+
+def pack_mismatch(pack_series, pack_issues, pack_years, comic_name, smode, series_year, series_numbers,
+                  other_starts=()):
+    """Why a GetComics pack that matched by name is the wrong one for the issue being searched for, or None if
+    it may be right. Packs skip the usual year and issue matching, so each of these had a pack grabbed for the
+    wrong series:
+      - annuals held with their series (want_ann) are looked up in the series' own issues, so a pack would
+        mark the wrong issues Snatched;
+      - an annuals-only pack (Thor (Annual) #1-24) for a regular issue, or a regular pack for an annual;
+      - a range the series mostly doesn't have: Wolverine Vol. 3 #1-90 for Wolverine (2010), which has
+        #1-20, #300-317 and #1000 (GetComics' volume numbers don't line up with ComicVine's, so they can't
+        tell the two apart);
+      - a run from #1 that starts years away from the series: The Punisher Vol. 8 #1-16 (2011-2012) for
+        Punisher (2009);
+      - a run from #1 that starts in the year another series of the same name started: Nova #1-7 (2017) for
+        Nova (2016), when Nova (2017) is in the library too.
+    series_numbers are the series' whole issue numbers; empty when unknown, which skips the range check.
+    other_starts are the start years of the other series in the db with the same name."""
+    if smode == 'want_ann':
+        return "annuals are kept with their series and a pack's issue numbers can't be told apart from the series'"
+    pack_annual = 'annual' in str(pack_series or '').lower()
+    want_annual = 'annual' in str(comic_name or '').lower()
+    if pack_annual and not want_annual:
+        return 'it is a pack of annuals and %s is not an annual' % comic_name
+    if want_annual and not pack_annual:
+        return 'it is not a pack of annuals and %s is' % comic_name
+
+    numbers = pack_numbers(pack_issues)
+    if numbers and series_numbers:
+        have = set(series_numbers)
+        covered = sum(1 for n in numbers if n in have)
+        if covered < PACK_COVERAGE * len(numbers):
+            return 'only %s of its %s issue numbers (%s) are in the series' % (covered, len(numbers), pack_issues)
+
+    years = [int(y) for y in re.findall(r'(?:19|20)\d{2}', str(pack_years or ''))]
+    start = _year(series_year)
+    # GetComics' years for annuals packs are often wrong (Action Comics Vol. 1 Annual #1-13 (1991-2011) began in
+    # 1987), so only a run of regular issues is held to its start year
+    if numbers and min(numbers) <= 1 and years and start is not None and not pack_annual:
+        first = min(years)
+        if not (first - 1 <= start <= first + 1):
+            return 'it starts at #%s in %s and the series started in %s' % (min(numbers), first, start)
+        if start != first and first in [_year(y) for y in other_starts]:
+            return 'it starts at #%s in %s, the year the other %s series started' % (min(numbers), first, comic_name)
+    return None
+
+
+def pack_size_mb(size):
+    """A GetComics size ('472M', '17.5G', '850 KB') in MB, or None when it isn't known."""
+    m = re.match(r'\s*([\d.]+)\s*([KMGT])', str(size or ''), flags=re.I)
+    if not m:
+        return None
+    try:
+        value = float(m.group(1))
+    except ValueError:
+        return None
+    mb = value * {'K': 1 / 1024, 'M': 1, 'G': 1024, 'T': 1024 * 1024}[m.group(2).upper()]
+    return mb or None
+
+
+def pack_too_big(size, wanted, mb_per_wanted):
+    """Why a pack isn't worth grabbing for the issues it would fill, or None. 17.5 GB of Fantastic Four #1-416
+    was grabbed for one wanted issue: a pack may take up to mb_per_wanted MB for each issue it fills (0: no limit;
+    an unknown size passes)."""
+    mb = pack_size_mb(size)
+    if not mb_per_wanted or mb is None:
+        return None
+    wanted = max(int(wanted or 0), 1)
+    if mb > mb_per_wanted * wanted:
+        return '%.0f MB is more than %s MB for each of the %s issue%s it would fill' % (
+            mb, mb_per_wanted, wanted, '' if wanted == 1 else 's')
+    return None
+
+
+def series_allows_packs(comicid):
+    """False when the series' Allow Packs box is unticked (saved as 0); never set (NULL) allows them."""
+    from mylar import db
+    row = db.DBConnection().selectone('SELECT AllowPacks FROM comics WHERE ComicID=?', [comicid]).fetchone()
+    return not (row is not None and str(row['AllowPacks']).strip() == '0')
+
+
+def series_facts(comicid):
+    """The whole issue numbers of a series in the db (eg. [1, 2, ... 20, 300, ... 1000]), and the start years of
+    the other series with the same name."""
+    from mylar import db
+    myDB = db.DBConnection()
+    numbers = []
+    for row in myDB.select('SELECT Issue_Number FROM issues WHERE ComicID=?', [comicid]):
+        number = str(row['Issue_Number'] or '').strip()
+        if number.isdigit():
+            numbers.append(int(number))
+    others = [row['ComicYear'] for row in myDB.select(
+        'SELECT o.ComicYear FROM comics c JOIN comics o ON o.ComicName = c.ComicName COLLATE NOCASE'
+        ' AND o.ComicID != c.ComicID WHERE c.ComicID=?', [comicid])]
+    return numbers, others
+
+
 class search_check(object):
 
     def __init__(self):
@@ -711,6 +824,31 @@ class search_check(object):
                 ' Ignoring possible match.' % (parsed_comic['issue_year'], comyear, SeriesYear)
             )
             return None
+        if pack is True and 'DDL' in nzbprov:
+            if not mylar.CONFIG.DDL_ALLOW_PACKS:
+                logger.info('[PACK] Skipping %s: GetComics packs are turned off (DDL_ALLOW_PACKS).'
+                            % (entry.get('filename') or entry['title']))
+                return None
+            try:
+                allowed = series_allows_packs(ComicID) if ComicID else True
+            except Exception as e:
+                logger.fdebug('[PACK] Unable to read Allow Packs for %s: %s' % (ComicID, e))
+                allowed = True
+            if not allowed:
+                logger.info('[PACK] Skipping %s: packs are not allowed for %s (%s).'
+                            % (entry.get('filename') or entry['title'], ComicName, SeriesYear))
+                return None
+            try:
+                numbers, others = series_facts(ComicID) if ComicID else ([], [])
+            except Exception as e:
+                logger.fdebug('[PACK] Unable to read the issues of %s: %s' % (ComicID, e))
+                numbers, others = [], []
+            why = pack_mismatch(entry.get('series'), entry.get('issues'), parsed_comic['issue_year'], ComicName,
+                                is_info.get('smode'), SeriesYear, numbers, others)
+            if why:
+                logger.info('[PACK] Skipping %s for %s (%s) #%s: %s.'
+                            % (entry.get('filename') or entry['title'], ComicName, SeriesYear, IssueNumber, why))
+                return None
 
         annualize = False
         if 'annual' in ComicName.lower():
@@ -855,9 +993,17 @@ class search_check(object):
                         ComicName, ComicID, pack_issuelist, IssueNumber, entry['id']
                     )
                     if issueid_info['valid'] is True:
+                        too_big = pack_too_big(entry.get('size'), issueid_info.get('wanted'),
+                                               mylar.CONFIG.DDL_PACK_MB_PER_WANTED)
+                        if too_big:
+                            logger.info('[PACK] Skipping %s for %s #%s: %s (%s already in the library).'
+                                        % (entry.get('filename') or entry['title'], ComicName, IssueNumber,
+                                           too_big, issueid_info.get('owned', 0)))
+                            return None
+                        helpers.hold_pack_issues(issueid_info, entry['id'])
                         logger.info(
-                            'Issue Number %s exists within pack. Continuing.'
-                            % IssueNumber
+                            'Issue Number %s exists within pack (%s of its issues wanted). Continuing.'
+                            % (IssueNumber, issueid_info.get('wanted'))
                         )
                     else:
                         logger.fdebug(
