@@ -86,9 +86,11 @@ def has_comic(directory):
     """True if the folder holds a file Mylar can file, None if the folder can't be read (eg. it's gone)."""
     if not directory or not os.path.isdir(directory):
         return None
-    for _root, _dirs, files in os.walk(directory):
-        if any(f.lower().endswith(COMIC_EXTENSIONS) and not f.startswith('._') for f in files):
-            return True
+    for root, _dirs, files in os.walk(directory):
+        for f in files:
+            # an empty file (eg. a post whose articles are all gone) isn't a comic either
+            if f.lower().endswith(COMIC_EXTENSIONS) and not f.startswith('._') and os.path.getsize(os.path.join(root, f)) > 0:
+                return True
     return False
 
 

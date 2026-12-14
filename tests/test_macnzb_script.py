@@ -91,11 +91,13 @@ def test_nzb_file_name_is_passed_on(script):
     assert dict(urllib.parse.parse_qsl(opener.urls[0].split('?', 1)[1]))['nzb_file'] == 'Deadpool.27.(2014).nzb'
 
 
-def _completed_in(tmp_path, *files):
+def _completed_in(tmp_path, *files, empty=()):
     job = tmp_path / 'process' / 'Deadpool 012 (2013) (Digital) (G85-Empire)'
     job.mkdir(parents=True)
     for f in files:
         (job / f).write_bytes(b'x')
+    for f in empty:
+        (job / f).write_bytes(b'')
     env = _env('completed', name=job.name, message='')
     env['MACNZB_DIRECTORY'] = str(job)
     return env
@@ -128,3 +130,10 @@ def test_completed_job_with_a_comic_is_left_to_the_folder_monitor(script, tmp_pa
     opener = Opener({'success': True})
     assert script.main(_completed_in(tmp_path, *files), [], opener) == 0
     assert opener.urls == []
+
+
+@pytest.mark.unit
+def test_completed_job_with_only_an_empty_comic_is_reported_as_failed(script, tmp_path):
+    opener = Opener({'success': True, 'data': {'handled': True, 'reason': 'Marked as failed'}})
+    assert script.main(_completed_in(tmp_path, empty=('Catwoman 013 (2012) (digital-Empire).cbr',)), [], opener) == 0
+    assert dict(urllib.parse.parse_qsl(opener.urls[0].split('?', 1)[1]))['status'] == 'failed'
