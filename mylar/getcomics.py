@@ -1721,13 +1721,15 @@ class GC(object):
                             gc_booktype = 'TPB/GN/HC/One-Shot'
                         tpb = True
                     #else:
-                    t1 = title.lower().rfind('volume')
+                    # the series' volume comes before the issue range; a 'Vol.' after it belongs to extras
+                    # (Alias #1 - 28 + TPB Vol. 2 - 3)
+                    t1 = title.lower().rfind('volume', 0, issfind_st)
                     vcheck = 'volume'
                     if t1 == -1:
-                        t1 = title.lower().rfind('vol.')
+                        t1 = title.lower().rfind('vol.', 0, issfind_st)
                         vcheck = 'vol.'
                         if t1 == -1:
-                            t1 = title.lower().rfind('vol')
+                            t1 = title.lower().rfind('vol', 0, issfind_st)
                             vcheck = 'vol'
                     if t1 != -1:
                         #logger.fdebug('vcheck: %s' % (len(vcheck)))
@@ -1846,12 +1848,19 @@ class GC(object):
                     annuals = True
                     title = ('%s %s' % (title[:with_annuals.start()], title[with_annuals.end():])).strip()
 
+            # a run of issues with trades thrown in (#1 - 33 + TPBs, #1 - 28 + TPB Vol. 2 - 3) is still a pack of
+            # issues: the extras come off the name and don't make it a TPB
+            issue_pack = pack is True and issues.startswith('#')
+            if issue_pack:
+                title = re.sub(r'\s*\+\s*(?:TPBs?|Deluxe Books)\b(?:\s*Vol(?:ume)?\.?\s*\d+(?:\s*-\s*\d+)?)?', ' ',
+                               title, flags=re.I).strip()
+
             pr = [x for x in self.pack_receipts if x in title]
             nott = title
             for x in pr:
                 #logger.fdebug('removing %s from %s' % (x, title))
                 try:
-                    if x == 'TPB':
+                    if x == 'TPB' and not issue_pack:
                         if gc_booktype is None:
                             gc_booktype = 'TPB'
                         tpb = True

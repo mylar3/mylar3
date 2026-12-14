@@ -234,3 +234,48 @@ def test_pack_worth_grabbing_holds_its_issues(filer):
         pass   # what follows (queueing the download) isn't set up here
     assert filer.skipped == []
     assert mylar.PACK_ISSUEIDS_DONT_QUEUE == {'11111-3': '123', '11111-4': '123'}
+
+
+
+# --- booktype: what Mylar's own booktype check makes of a pack, for a Print series ----------------------------
+
+from mylar import getcomics
+
+
+def _gc_entry(title, size='500M'):
+    g = object.__new__(getcomics.GC)
+    g.pack_receipts = ['+ TPBs', '+TPBs', '+ TPB', '+TPB', 'TPB', '+ Deluxe Books', '+ Annuals', '+Annuals', ' & ']
+    g.query = {'issue': '3', 'year': '2003'}
+    p = g.check_for_pack(title)
+    return {'title': p['title'], 'filename': p['filename'], 'pack': p['pack'], 'series': p['series'],
+            'issues': p['issues'], 'year': p['year'], 'gc_booktype': p['gc_booktype'], 'size': size,
+            'link': 'https://getcomics.org/x', 'id': '123', 'site': 'DDL(GetComics)',
+            'pubdate': 'Mon, 14 Dec 2026 10:00:00'}
+
+
+def _search_entry(entry):
+    is_info = {'ComicName': 'Wolverine', 'nzbprov': 'DDL(GetComics)', 'RSS': 'no', 'UseFuzzy': None,
+               'StoreDate': None, 'IssueDate': '2003-01-01', 'digitaldate': None, 'booktype': 'Print',
+               'ignore_booktype': False, 'SeriesYear': '2003', 'ComicVersion': None, 'IssDateFix': 'no',
+               'ComicYear': '2003', 'IssueID': '11111-3', 'ComicID': '11111', 'IssueNumber': '3',
+               'manual': False, 'newznab_host': None, 'torznab_host': None, 'oneoff': False, 'tmpprov': None,
+               'SARC': None, 'IssueArcID': None, 'cmloopit': 1, 'findcomiciss': '3', 'intIss': 3000,
+               'chktpb': 0, 'provider_stat': {}, 'smode': None}
+    try:
+        search_filer.search_check()._process_entry(entry, is_info)
+    except Exception:
+        pass   # what follows a pack being chosen (queueing the download) isn't set up here
+
+
+@pytest.mark.unit
+def test_an_issue_pack_with_trades_reaches_the_issue_lookup(filer):
+    _statuses(filer, n3='Wanted')
+    _search_entry(_gc_entry('Wolverine #1 - 74 + TPBs (2003-2009)'))
+    assert len(filer.looked_up) == 1 and filer.skipped == []
+
+
+@pytest.mark.unit
+def test_a_run_of_collected_volumes_is_not_taken_for_issues(filer):
+    _statuses(filer, n3='Wanted')
+    _search_entry(_gc_entry('Wolverine Vol. 1 - 5 (Collection) (2003-2009)'))
+    assert filer.looked_up == []

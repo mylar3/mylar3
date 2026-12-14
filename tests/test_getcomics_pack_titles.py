@@ -59,6 +59,12 @@ PACKS = [
     ('Thor #600 - 621 (2009-2011)', pack('Thor', '#600 - 621', '2009-2011')),
     ('Wolverine Vol. 3 #1 - 90 + Annuals', pack('Wolverine', '#1 - 90', None, '3', annuals=True)),
     ('Thor Annual #1 - 24 (1965-2012)', pack('Thor Annual', '#1 - 24', '1965-2012')),
+    ('Alias #1 - 28 (2001)', pack('Alias', '#1 - 28', '2001')),
+
+    # issues with trades thrown in: still a pack of issues, named without the extras
+    ('Howard the Duck Vol. 1 #1 - 33 + TPBs (1976-1979 + 2015-2016)',
+     pack('Howard the Duck', '#1 - 33', '1976-1979', '1')),
+    ('Alias #1 - 28 + TPB Vol. 2 - 3 (2001-2004+2015)', pack('Alias', '#1 - 28', '2001-2004')),
 
     # these were parsed wrongly, and each was grabbed for the wrong series or broke the search page
     # was: ' & ' is taken for a pack add-on, so the series became 'Superman'
@@ -133,3 +139,20 @@ def test_a_title_that_cannot_be_parsed_is_not_a_pack(gc, monkeypatch):
     monkeypatch.setattr(gc, '_check_for_pack', boom)
     result = gc.check_for_pack('Some Odd Title #1-')
     assert result['pack'] is False and result['series'] == 'Some Odd Title #1-'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('title, booktype', [
+    # issue packs - matched against a series' issues
+    ('Alias #1 - 28 (2001)', 'issue'),
+    ('Howard the Duck Vol. 1 #1 - 33 + TPBs (1976-1979 + 2015-2016)', 'issue'),
+    ('Alias #1 - 28 + TPB Vol. 2 - 3 (2001-2004+2015)', 'issue'),
+    ('X-Men Vol. 2 #1 - 10 + Annuals (1991-1992)', 'issue'),
+    # runs of collected volumes - 'Vol. 1 - 5' isn't issues #1-5, so they never match a series' issues
+    ('Strange Tales Vol. 1 - 5 (Collection) (1951-2011)', 'TPB/GN/HC/One-Shot'),
+    ('Marvel Spotlight Vol. 1 - 3 (Collection) (1971-2011)', 'TPB/GN/HC/One-Shot'),
+    ('Jungle Action Vol. 1 - 2 (1954-1976)', 'TPB/GN/HC/One-Shot'),
+    ('Saga Vol. 1 - 9 (TPB) (2012-2018)', 'TPB/GN/HC/One-Shot'),
+])
+def test_pack_booktype(gc, title, booktype):
+    assert gc.check_for_pack(title)['gc_booktype'] == booktype
