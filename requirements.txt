@@ -14,6 +14,7 @@ Mako>=1.1.0,<2
 natsort>=3.5.2
 packaging>=22.0
 Pillow>=10.1
+PyMuPDF>=1.23
 portend>=2.6
 pycryptodome>=3.19.0
 pytz>=2019.3

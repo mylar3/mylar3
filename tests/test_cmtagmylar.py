@@ -377,3 +377,15 @@ def test_launcher_drops_rar_directory_entries_with_bogus_size(monkeypatch):
     archiver = rar.RarArchiver.__new__(rar.RarArchiver)
     archiver._filename_list = []
     assert archiver.get_filename_list() == ['Annual 03/01.jpg', 'Annual 03/02.jpg']
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('name', ['Action Comics 020 (2013).pdf', 'Saga 001 (2012).epub'])
+def test_non_archive_is_filed_untagged(tmp_path, monkeypatch, name):
+    monkeypatch.setattr(mylar, 'CONFIG', make_config(tmp_path), raising=False)
+    monkeypatch.setattr(mylar, 'CMTAGGER_PATH', str(tmp_path), raising=False)
+    f = tmp_path / name
+    f.write_bytes(b'%PDF-1.4 not a comic archive')
+    assert cmtagmylar.run(str(tmp_path), issueid='400116', filename=str(f)) == str(f)
+    assert f.read_bytes() == b'%PDF-1.4 not a comic archive'      # left alone, not copied or converted
+    assert os.listdir(tmp_path / 'cache') == []

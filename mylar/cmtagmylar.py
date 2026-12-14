@@ -19,7 +19,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 import mylar
 
-from mylar import localtag, logger, notifiers
+from mylar import localtag, logger, notifiers, pdf2cbz
 
 
 # seconds a single ComicTagger run may take (it queries ComicVine, which can stall)
@@ -37,6 +37,10 @@ TAG_TYPES = (
     ('CT_TAG_CR', 'cr', 'ComicRack tagging'),
     ('CT_TAG_CBL', 'cbi', 'ComicBookLover (CBI) tagging'),
 )
+
+
+# the files ComicTagger can read and convert - anything else (eg. a PDF) is filed untagged
+TAGGABLE_EXTENSIONS = ('.cbz', '.cbr', '.cb7', '.cbt', '.zip', '.rar', '.7z')
 
 
 def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filename=None, module=None, manualmeta=False, readingorder=None, agerating=None, source=None):
@@ -68,18 +72,41 @@ def run(dirName, nzbName=None, issueid=None, comversion=None, manual=None, filen
         sendnotify("Error - Unable to detect filename within directory. Tagging aborted.", filename, module)
         return "fail"
 
-    #make use of temporary file location in order to post-process this to ensure that things don't get hammered when converting
     new_filepath = None
     new_folder = None
+    if not filename.lower().endswith(TAGGABLE_EXTENSIONS):
+        if filename.lower().endswith('.pdf') and os.path.isabs(og_filepath) and pdf2cbz.available():
+            # turn the PDF into a cbz in the temporary folder - from there it's tagged and filed like any cbz
+            try:
+                new_folder = tempfile.mkdtemp(prefix='mylar_', dir=mylar.CONFIG.CACHE_DIR)
+                os.chmod(new_folder, 0o777)
+                filename = os.path.splitext(filename)[0] + '.cbz'
+                new_filepath = os.path.join(new_folder, filename)
+                copied, rendered = pdf2cbz.convert(og_filepath, new_filepath)
+                logger.info('%s[PDF-TO-CBZ] Converted %s to cbz (%s pages copied as they were, %s rendered).'
+                            % (module, os.path.basename(og_filepath), copied, rendered))
+            except Exception as e:
+                logger.warn('%s[PDF-TO-CBZ] Unable to convert %s (%s) - filing the PDF without tagging.' % (module, os.path.basename(og_filepath), e))
+                if new_folder and os.path.isdir(new_folder):
+                    shutil.rmtree(new_folder)
+                return og_filepath
+        else:
+            # ComicTagger only reads comic archives. A PDF (or epub) used to come back as "file not found", which
+            # stopped the file from ever being filed - file it as it is instead
+            logger.info('%s %s is not a comic archive - filing it without tagging.' % (module, filename))
+            return og_filepath if os.path.isabs(og_filepath) else 'fail'
+
+    #make use of temporary file location in order to post-process this to ensure that things don't get hammered when converting
     try:
         logger.fdebug('Filepath: %s' %filepath)
         logger.fdebug('Filename: %s' %filename)
-        new_folder = tempfile.mkdtemp(prefix='mylar_', dir=mylar.CONFIG.CACHE_DIR) #prefix, suffix, dir
-        os.chmod(new_folder, 0o777)
-        logger.fdebug('New_Folder: %s' % new_folder)
-        new_filepath = os.path.join(new_folder, filename)
-        logger.fdebug('New_Filepath: %s' % new_filepath)
-        shutil.copy(filepath, new_filepath)
+        if new_filepath is None:
+            new_folder = tempfile.mkdtemp(prefix='mylar_', dir=mylar.CONFIG.CACHE_DIR) #prefix, suffix, dir
+            os.chmod(new_folder, 0o777)
+            logger.fdebug('New_Folder: %s' % new_folder)
+            new_filepath = os.path.join(new_folder, filename)
+            logger.fdebug('New_Filepath: %s' % new_filepath)
+            shutil.copy(filepath, new_filepath)
 
         filepath = new_filepath
         original_perms = os.stat(filepath).st_mode
