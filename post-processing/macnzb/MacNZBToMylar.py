@@ -10,8 +10,11 @@ details as environment variables (and as the arguments <directory> <name> <statu
     MACNZB_MESSAGE    why it failed (may be empty)
     MACNZB_NZB_NAME   the name of the .nzb file it was given - Mylar's own name for the download
 
-Completed jobs need nothing from this script - Mylar's folder monitor picks them up from the folder MacNZB
-moves them to. For a failed (or incomplete) job it calls Mylar's downloadFailed API. The first time a
+Completed jobs are left to Mylar's folder monitor, which picks them up from the folder MacNZB moves them to -
+unless the job holds no comic at all (eg. a post whose data parts are gone, leaving only a stray .r00 or
+par2 files). MacNZB calls those completed (or incomplete), but the folder monitor has nothing to file, so the
+issue would stay Snatched forever: they are reported as failed. For a failed (or incomplete) job it calls Mylar's
+downloadFailed API. The first time a
 download fails Mylar puts the same NZB back in the blackhole folder for MacNZB to try again; if it fails a
 second time Mylar marks the download as failed so that result is never grabbed again and, with automatic
 failed download handling on, searches for the issue again.
@@ -37,6 +40,8 @@ import urllib.request
 
 TIMEOUT = 60
 CONFIG_NAME = 'autoProcessComics.cfg'
+# files Mylar can file - a multi-part RAR counts only when its first part (.rar) is there
+COMIC_EXTENSIONS = ('.cbr', '.cbz', '.cb7', '.cbt', '.pdf', '.epub', '.rar', '.zip', '.7z')
 
 
 def job_from_environment(environ=None, argv=None):
@@ -77,6 +82,16 @@ def load_config(path):
     return url, apikey
 
 
+def has_comic(directory):
+    """True if the folder holds a file Mylar can file, None if the folder can't be read (eg. it's gone)."""
+    if not directory or not os.path.isdir(directory):
+        return None
+    for _root, _dirs, files in os.walk(directory):
+        if any(f.lower().endswith(COMIC_EXTENSIONS) and not f.startswith('._') for f in files):
+            return True
+    return False
+
+
 def report_failure(url, apikey, job, opener=urllib.request.urlopen):
     params = {'cmd': 'downloadFailed', 'apikey': apikey, 'nzb_name': job['name'],
               'nzb_folder': job['directory'], 'status': job['status'], 'message': job['message']}
@@ -88,6 +103,11 @@ def report_failure(url, apikey, job, opener=urllib.request.urlopen):
 
 def main(environ=None, argv=None, opener=urllib.request.urlopen):
     job = job_from_environment(environ, argv)
+    if job['status'] in ('completed', 'incomplete') and has_comic(job['directory']) is False:
+        # Mylar leaves completed (and incomplete) downloads to its folder monitor - which has nothing to file
+        job['message'] = '%s, but the download holds no comic file' % job['status']
+        job['status'] = 'failed'
+        print('%s: %s - reporting it to Mylar as failed.' % (job['name'] or 'job', job['message']))
     if job['status'] not in ('failed', 'incomplete'):
         print('%s: %s - nothing to report to Mylar.' % (job['name'] or 'job', job['status'] or 'no status'))
         return 0

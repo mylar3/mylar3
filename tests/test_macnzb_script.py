@@ -89,3 +89,42 @@ def test_nzb_file_name_is_passed_on(script):
     env = dict(_env('failed'), MACNZB_NZB_NAME='Deadpool.27.(2014).nzb')
     assert script.main(env, [], opener) == 0
     assert dict(urllib.parse.parse_qsl(opener.urls[0].split('?', 1)[1]))['nzb_file'] == 'Deadpool.27.(2014).nzb'
+
+
+def _completed_in(tmp_path, *files):
+    job = tmp_path / 'process' / 'Deadpool 012 (2013) (Digital) (G85-Empire)'
+    job.mkdir(parents=True)
+    for f in files:
+        (job / f).write_bytes(b'x')
+    env = _env('completed', name=job.name, message='')
+    env['MACNZB_DIRECTORY'] = str(job)
+    return env
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('files', [(), ('Deadpool 012 (2013) (Digital) (G85-Empire).r00',),
+                                   ('Deadpool 012.par2', 'Deadpool 012.sfv', '._Deadpool 012.cbr')])
+def test_completed_job_without_a_comic_is_reported_as_failed(script, tmp_path, files):
+    opener = Opener({'success': True, 'data': {'handled': True, 'reason': 'Sent to the download client again'}})
+    assert script.main(_completed_in(tmp_path, *files), [], opener) == 0
+    params = dict(urllib.parse.parse_qsl(opener.urls[0].split('?', 1)[1]))
+    assert params['status'] == 'failed'
+    assert params['message'] == 'completed, but the download holds no comic file'
+
+
+@pytest.mark.unit
+def test_incomplete_job_without_a_comic_is_reported_as_failed(script, tmp_path):
+    env = _completed_in(tmp_path, 'Swamp Thing 018 (2013).r01')
+    env['MACNZB_STATUS'] = 'incomplete'
+    opener = Opener({'success': True, 'data': {'handled': True, 'reason': 'Marked as failed'}})
+    assert script.main(env, [], opener) == 0
+    params = dict(urllib.parse.parse_qsl(opener.urls[0].split('?', 1)[1]))
+    assert (params['status'], params['message']) == ('failed', 'incomplete, but the download holds no comic file')
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('files', [('Deadpool 012 (2013).cbr',), ('Deadpool 012.rar', 'Deadpool 012.r00'), ('DP012.CBZ',)])
+def test_completed_job_with_a_comic_is_left_to_the_folder_monitor(script, tmp_path, files):
+    opener = Opener({'success': True})
+    assert script.main(_completed_in(tmp_path, *files), [], opener) == 0
+    assert opener.urls == []
