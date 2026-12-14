@@ -715,8 +715,8 @@ class PostProcessor(object):
                                            logger.fdebug('%s Removed original folder location: %s' % (self.module, tmp_folder))
                                            self._log("Removed temporary directory : %s" % tmp_folder)
                                     else:
-                                        self._log('Failed to remove temporary directory: %s' % tmp_folder)
-                                        logger.error('%s %s not empty. Skipping removal of directory - this will either be caught in further post-processing or it will have to be manually deleted.' % (self.module, tmp_folder))
+                                        # other files still to do (eg. the rest of a pack) - removed after the last one
+                                        logger.fdebug('%s %s still holds other files - leaving it for now.' % (self.module, tmp_folder))
                         else:
                             self._log('Failed to remove temporary directory: ' + tmp_folder)
                             logger.error('%s %s not empty. Skipping removal of directory - this will either be caught in further post-processing or it will have to be manually deleted.' % (self.module, tmp_folder))
@@ -755,9 +755,10 @@ class PostProcessor(object):
                                            else:
                                                logger.fdebug('%s Removed original folder location: %s' % (self.module, tmp_folder))
                                                self._log("Removed temporary directory : " + tmp_folder)
+                                               self._remove_empty_parents(tmp_folder)
                                     else:
-                                        self._log('Failed to remove temporary directory: ' + tmp_folder)
-                                        logger.error('%s %s not empty. Skipping removal of directory - this will either be caught in further post-processing or it will have to be manually deleted.' % (self.module, tmp_folder))
+                                        # other files still to do (eg. the rest of a pack) - removed after the last one
+                                        logger.fdebug('%s %s still holds other files - leaving it for now.' % (self.module, tmp_folder))
                         else:
                             self._log('Failed to remove temporary directory: ' + tmp_folder)
                             logger.error('%s %s not empty. Skipping removal of directory - this will either be caught in further post-processing or it will have to be manually deleted.' % (self.module, tmp_folder))
@@ -783,6 +784,31 @@ class PostProcessor(object):
             logger.fdebug('%s[%s] Failed to remove directory - Processing will continue, but manual removal is necessary' % (self.module,e))
             self._log('Failed to remove temporary directory')
 
+
+    def _remove_empty_parents(self, folder):
+        """After a download's sub-folder is removed (a pack unpacks into eg. 'Alias (001 - 028)/... GetComics.INFO'),
+        remove the folders above it that are now empty, up to and including the download's own folder."""
+        top = os.path.normpath(self.nzb_folder)
+        # folders Mylar works in are never removed, empty or not
+        keep = set()
+        for loc in (mylar.CONFIG.CHECK_FOLDER, mylar.CONFIG.DDL_LOCATION, mylar.CONFIG.CACHE_DIR,
+                    mylar.CONFIG.DESTINATION_DIR):
+            if loc:
+                keep.add(os.path.normpath(str(loc)))
+                keep.add(os.path.normpath(os.path.join(str(loc), 'mega')))
+        parent = os.path.dirname(os.path.normpath(folder))
+        while (parent == top or parent.startswith(top + os.sep)) and os.path.isdir(parent):
+            if parent in keep or os.listdir(parent):
+                break
+            try:
+                os.rmdir(parent)
+            except OSError as e:
+                logger.fdebug('%s Unable to remove empty folder %s: %s' % (self.module, parent, e))
+                break
+            logger.fdebug('%s Removed empty folder: %s' % (self.module, parent))
+            if parent == top:
+                break
+            parent = os.path.dirname(parent)
 
     def drop_meta_copy(self, odir):
         """Remove the metatagging work folder (cache/mylar_*) after a failed move. Each one holds a full copy

@@ -119,6 +119,44 @@ def test_tidyup_never_empties_download_folder_named_mylar(cfg, tmp_path):
     assert (downloads / 'Other Comic 002.cbz').exists()
 
 
+def _pack(cfg, tmp_path, monkeypatch):
+    """A DDL pack as GetComics unpacks it: cache/<pack>/<pack> GetComics.INFO/<issues>."""
+    for name in ('CHECK_FOLDER', 'DESTINATION_DIR'):
+        monkeypatch.setattr(cfg, name, None, raising=False)
+    monkeypatch.setattr(cfg, 'DDL_LOCATION', cfg.CACHE_DIR, raising=False)   # what Mylar sets when it's unset
+    top = tmp_path / 'cache' / 'Alias (001 - 028) (2001)[__77721__]'
+    inner = top / 'Alias (001 - 028) (2001) GetComics.INFO'
+    inner.mkdir(parents=True)
+    for n in (1, 2, 3):
+        (inner / ('Alias %03d.cbr' % n)).write_bytes(b'Rar!')
+    proc = pp_module.PostProcessor('Alias (001 - 028) (2001)[__77721__]', str(top), queue=queue.Queue())
+    return proc, top, inner
+
+
+@pytest.mark.unit
+def test_pack_tidyup_logs_no_error_per_issue_and_removes_the_pack_folder(cfg, tmp_path, monkeypatch):
+    proc, top, inner = _pack(cfg, tmp_path, monkeypatch)
+    errors = []
+    monkeypatch.setattr(pp_module.logger, 'error', lambda msg, *a, **k: errors.append(msg))
+    for n in (1, 2, 3):
+        proc.tidyup(None, True, sub_path=str(inner), filename='Alias %03d.cbr' % n)
+        if n < 3:
+            assert inner.is_dir()          # the other issues are still to be filed
+    assert errors == []
+    assert not top.exists()                # the inner folder and the now-empty pack folder are gone
+    assert (tmp_path / 'cache').is_dir()   # never the cache folder itself
+
+
+@pytest.mark.unit
+def test_empty_parent_removal_stops_at_folders_mylar_works_in(cfg, tmp_path, monkeypatch):
+    proc, top, inner = _pack(cfg, tmp_path, monkeypatch)
+    monkeypatch.setattr(cfg, 'CHECK_FOLDER', str(top), raising=False)   # eg. the folder monitor's own folder
+    for n in (1, 2, 3):
+        proc.tidyup(None, True, sub_path=str(inner), filename='Alias %03d.cbr' % n)
+    assert not inner.exists()
+    assert top.is_dir()
+
+
 # -- duplicate dump ------------------------------------------------------------------------------
 
 @pytest.mark.unit
