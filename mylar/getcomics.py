@@ -1620,6 +1620,15 @@ class GC(object):
         return {"success": True, "filename": None, "path": new_path}
 
     def check_for_pack(self, title, issue_in_pack=None):
+        # an odd title mustn't abort the whole search page: one that can't be parsed isn't treated as a pack
+        try:
+            return self._check_for_pack(title, issue_in_pack)
+        except Exception as e:
+            logger.warn('[GC-PACK] Unable to parse %r (%s) - treating it as a single release, not a pack.' % (title, e))
+            return {'title': title, 'filename': title, 'series': title, 'year': None, 'pack': False,
+                    'volume': None, 'annuals': False, 'gc_booktype': 'issue', 'issues': 'None'}
+
+    def _check_for_pack(self, title, issue_in_pack=None):
 
         og_title = title
 
@@ -1637,6 +1646,10 @@ class GC(object):
 
         volume_issues = None
         title_length = len(title)
+
+        def at(i):
+            # the character at i of the title as it is now, '' when i is outside it
+            return title[i] if -len(title) <= i < len(title) else ''
 
         # find the year
         year_check = re.search(r'(\d{4}-\d{4})', title, flags=re.I)
@@ -1669,7 +1682,7 @@ class GC(object):
             issfind_en = title.find('-')
             #logger.fdebug('issfind_en: %s' % issfind_en)
             #logger.fdebug('issfind_en-2: %s' % issfind_en -2)
-            if title[issfind_en -2].isdigit():
+            if at(issfind_en - 2).isdigit():
                 issfind_st = issfind_en -2
                 #logger.fdebug('issfind_st: %s' % issfind_st)
             #logger.fdebug('rfind: %s' % title.lower().rfind('vol'))
@@ -1684,7 +1697,7 @@ class GC(object):
 
         #logger.fdebug('issfind_en: %s' % issfind_en)
         if issfind_en != -1:
-            if all([title[issfind_en + 1] == ' ', title[issfind_en + 2].isdigit()]):
+            if all([at(issfind_en + 1) == ' ', at(issfind_en + 2).isdigit()]):
                 iss_en = title.find(' ', issfind_en + 2)
                 #logger.info('iss_en: %s [%s]' % (iss_en, title[iss_en +2]))
                 if iss_en == -1:
@@ -1729,10 +1742,15 @@ class GC(object):
 
                     pack = True
                     logger.fdebug('issues: %s' % issues)
-            elif title[issfind_en + 1].isdigit():
+            elif issfind_en + 1 < len(title) and title[issfind_en + 1].isdigit():
+                # a range without spaces (#1-4)
                 iss_en = title.find(' ', issfind_en + 1)
+                hashed = title[issfind_st] == '#'
+                if iss_en == -1 and hashed:
+                    iss_en = len(title)   # the range ends the title: X-Men 92 #1-4 (2016)
                 if iss_en != -1:
-                    issues = title[issfind_st + 1 : iss_en]
+                    # keep the '#' when there is one, as a spaced range does
+                    issues = title[issfind_st if hashed else issfind_st + 1 : iss_en]
                     pack = True
 
 
@@ -1746,12 +1764,12 @@ class GC(object):
             #logger.fdebug('title[issfind_en-1]: %s' % title[issfind_en -1])
             if all(
                    [
-                       title[issfind_en + 1] == ' ',
-                       title[issfind_en + 2].isdigit(),
+                       at(issfind_en + 1) == ' ',
+                       at(issfind_en + 2).isdigit(),
                    ]
             ) and all(
                    [
-                       title[issfind_en -1] == ' ',
+                       at(issfind_en - 1) == ' ',
                    ]
             ):
                 spaces = [m.start() for m in re.finditer(' ', title)]
@@ -1811,11 +1829,22 @@ class GC(object):
 
             og_series = series
 
+            # '(Annual)' names an annuals-only pack: keep the word, the brackets go below
+            title = re.sub(r'\((Annuals?)\)', r'\1', title, flags=re.I)
+
             crap = re.findall(r"\(.*?\)", title)
             for c in crap:
                 title = title.replace(c, '').strip()
             if crap:
                 title= re.sub(r'[\(\)\[\]]', '', title).strip()
+
+            if pack is True:
+                # annuals that come with the main issues, with or without their own range:
+                # '+ Annual', '+ Annuals', '+ Annuals #1 - 9'
+                with_annuals = re.search(r'\s*\+\s*Annuals?\b(?:\s*#?\s*\d+\s*-\s*\d+)?', title, flags=re.I)
+                if with_annuals:
+                    annuals = True
+                    title = ('%s %s' % (title[:with_annuals.start()], title[with_annuals.end():])).strip()
 
             pr = [x for x in self.pack_receipts if x in title]
             nott = title
@@ -1829,8 +1858,13 @@ class GC(object):
                     # may have to put HC/GN/One_shot in here as well...
                     if 'Annual' in x:
                         annuals = True
-                    if ' &' in x and title.rfind(x) <= len(title) + 3:
-                        x = title[title.rfind(x):]
+                    if ' &' in x:
+                        # '& Special', '& Annuals' etc. are extras in the pack; any other '&' is part of the
+                        # name (Superman & Bugs Bunny)
+                        extra = title[title.rfind(x):]
+                        if not re.match(r'\s*&\s*(Specials?|Annuals?|One[- ]Shots?|TPBs?|Extras?)\s*$', extra, flags=re.I):
+                            continue
+                        x = extra
                     nt = nott.replace(x, '').strip()
                     #logger.fdebug('[%s] new nott: %s' % (x, nott))
                 except Exception as e:
@@ -1861,8 +1895,13 @@ class GC(object):
             #logger.fdebug('final title: %s' % (title))
 
             if volume_label:
-                series = re.sub(re.escape(volume_label), '', series, flags=re.I).strip()
+                series = re.sub(re.escape(volume_label), '', series, flags=re.I)
+                series = re.sub(r'\s+', ' ', series).strip()
                 volume_label = re.sub('[^0-9]', '', volume_label).strip()
+
+            if pack is True and not issues.startswith('#'):
+                # a run of collected books: Deadpool & Cable Ultimate Collection Book 1 - 3
+                series = re.sub(r'\s+Books?$', '', series, flags=re.I)
 
             if tpb and gc_booktype is None:
                 gc_booktype = 'TPB'

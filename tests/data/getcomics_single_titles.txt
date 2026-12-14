@@ -1,0 +1,241 @@
+# Real GetComics post titles (from ddl_info and the logs, en dashes made plain) that are single
+# issues, TPBs or one-shots, not packs. check_for_pack must never call any of these a pack.
+Action Comics 2023 Annual
+Adventures of Superman - Jon Kent #2
+Adventures of Superman - Jon Kent #3
+Adventures of Superman - Jon Kent #4
+America #11 (2018)
+America #12 (2018)
+America #4 (2017)
+America #6 (2017)
+America #9 (2017)
+Batman & Robin Adventures (TPB)
+Batman and Robin (Plus TPB)
+Batman and Robin (TPB)
+Black Bolt #3 (2017)
+Black Bolt #6 (2017)
+Black Panther #171 (2018)
+Black Panther #172 (2018)
+Black Panther Vol. 4 TPB 
+Black Widow and Hawkeye #1
+Cable #152 (2017)
+Cable #154 (2018)
+Cable #156 (2018)
+Cable #157 (2018)
+Cable #5 (2017)
+Cable & Deadpool (TPB)
+Captain America by Dan Jurgens (TPB)
+Captain America by Ed Brubaker (TPB)
+Captain Marvel #3
+Contagion #2 
+Daredevil #1 (HD-Digital)
+Daredevil #2 (HD-Digital)
+Daredevil #3 (HD-Digital)
+Daredevil #4
+Daredevil #5
+Daredevil #599 (2018)
+Daredevil #600 (2018)
+Daredevil #602 (2018)
+Daredevil #612 (2018)
+Darth Vader #12 (2018)
+Darth Vader #13 (2018)
+Darth Vader #15 (2018)
+Darth Vader #23 (2018)
+Darth Vader #3 (2017)
+Darth Vader #9 (2017)
+Darth Vader Annual #2 (2018)
+Deadpool & the Mercs For Money (TPB)
+Deadpool Classic 
+Deadpool Classic Companion 
+Deadpool Corps (TPB)
+Deadpool Vol. 2 TPB ( 
+Deadpool Vol. 4 TPB ( 
+Deadpool by Posehn & Duggan 
+Deadpool by Skottie Young (TPB)
+Deadpool vs. The Punisher #5 (2017)
+Fantastic Four #13 (HD-Digital)
+Fantastic Four #14
+Fantastic Four #7
+Fantastic Four - Antithesis #1
+Fantastic Four - Life Story #2
+Fantastic Four - Life Story #4
+Fantastic Four - Life Story #6
+Generation X #6 (2017)
+Generation X #7 (2017)
+Generation X #86 (2018)
+Generations - Hawkeye & Hawkeye #1 (2017)
+Generations - Sam Wilson Captain America & Steve Rogers Captain America #1 (2017)
+Generations - The Unworthy Thor & The Mighty Thor #1 (2017)
+Generations - Wolverine & All-New Wolverine #1 (2017)
+Ghost Rider #21
+I Am Groot #1 (2017)
+I Am Groot #2 (2017)
+Iceman #10 (2018)
+Iceman #11 (2018)
+Iceman #2 (2017)
+Iceman #3 (2017)
+Iceman #6 (2017)
+Jean Grey #10 (2017)
+Jean Grey #3 (2017)
+Jean Grey #6 (2017)
+Jessica Jones #13 (2017)
+Journey To Star Wars - The Rise Of Skywalker - Allegiance #2
+Jupiter’s Legacy - Requiem #1
+Man-Thing #5 (2017)
+Marvel Masterworks - The Sub-Mariner Vol. 1 (2011)
+Marvel Two-In-One #10 (2018)
+Marvel Two-In-One #4 (2018)
+Mighty Thor #703 (2018)
+Old Man Logan #30 (2017)
+Old Man Logan #32 (2017)
+Old Man Logan #34 (2018)
+Old Man Logan #41 (2018)
+Old Man Logan #42 (2018)
+Old Man Logan #43 (2018)
+Old Man Logan #46 (2018)
+Old Man Logan 029 (2017) (HD)
+Old Man Quill #6 (2019)
+Old Man Quill #8 (2019)
+Robin (TPB)
+Rocket #3 (2017)
+Rocket #4 (2017)
+Rocket #6 (2017)
+Royals #11 (2017)
+Royals #6 (2017)
+Royals #7 (2017)
+Runaways (TPB)
+Runaways + Extras (TPB Collection)
+Runaways by Rainbow Rowell 
+Sonic the Hedgehog #73
+Spider-Boy Annual #1
+Star Trek - Red Shirts - Ghost of the 21st Century #5
+Star Wars - Age Of Rebellion - Jabba The Hutt (2019)
+Star Wars - Age Of Rebellion - Luke Skywalker (2019)
+Star Wars - Age Of Republic - Darth Maul #1 (2018)
+Star Wars - Age Of Republic - Obi-Wan Kenobi #1 (2019)
+Star Wars - Age Of Republic - Padme Amidala (2019)
+Star Wars - Age Of Resistance - General Hux #1 (2019)
+Star Wars - Age Of Resistance - Kylo Ren (2019)
+Star Wars - Age Of Resistance Special (2019)
+Star Wars - Dark Droids #1 (HD-Digital)
+Star Wars - Dark Droids #2 (HD-Digital)
+Star Wars - Dark Droids #3 (HD-Digital)
+Star Wars - Dark Droids #4 (HD-Digital)
+Star Wars - Dark Droids #5
+Star Wars - Dark Droids - D-Squad #1 (HD-Digital)
+Star Wars - Dark Droids - D-Squad #2 (HD-Digital)
+Star Wars - Dark Droids - D-Squad #3 (HD-Digital)
+Star Wars - Dark Droids - D-Squad #4
+Star Wars - Darth Vader - Black, White & Red #3 (HD-Digital)
+Star Wars - Darth Vader - Black, White & Red #4 (HD-Digital)
+Star Wars - Doctor Aphra #10
+Star Wars - Doctor Aphra #12
+Star Wars - Doctor Aphra #14
+Star Wars - Doctor Aphra #15
+Star Wars - Doctor Aphra #15 (2017)
+Star Wars - Doctor Aphra #17 (2018)
+Star Wars - Doctor Aphra #20 (2018)
+Star Wars - Doctor Aphra #21
+Star Wars - Doctor Aphra #21 (2018)
+Star Wars - Doctor Aphra #22
+Star Wars - Doctor Aphra #26 (2018)
+Star Wars - Doctor Aphra #27 (2018)
+Star Wars - Doctor Aphra #29 (2019)
+Star Wars - Doctor Aphra #30
+Star Wars - Doctor Aphra #30 (2019)
+Star Wars - Doctor Aphra #32
+Star Wars - Doctor Aphra #32 (2019)
+Star Wars - Doctor Aphra #33 (HD-Digital)
+Star Wars - Doctor Aphra #34 (HD-Digital)
+Star Wars - Doctor Aphra #35 (2019)
+Star Wars - Doctor Aphra #35 (HD-Digital)
+Star Wars - Doctor Aphra #36 (HD-Digital)
+Star Wars - Doctor Aphra #37 (2019)
+Star Wars - Doctor Aphra #37 (HD-Digital)
+Star Wars - Doctor Aphra #38
+Star Wars - Doctor Aphra #38 (HD-Digital)
+Star Wars - Doctor Aphra #39
+Star Wars - Doctor Aphra #40
+Star Wars - Doctor Aphra #6
+Star Wars - Doctor Aphra #8 (2017)
+Star Wars - Doctor Aphra #9 (2017)
+Star Wars - Galaxy’s Edge #3 (2019)
+Star Wars - Galaxy’s Edge #4 (2019)
+Star Wars - Han Solo & Chewbacca #2
+Star Wars - Han Solo - Imperial Cadet #2 (2018)
+Star Wars - Han Solo and Chewbacca #5
+Star Wars - Han Solo and Chewbacca #6
+Star Wars - Obi-Wan #3
+Star Wars - Obi-Wan #5
+Star Wars - Obi-Wan Kenobi #1 (HD-Digital)
+Star Wars - Obi-Wan Kenobi #2 (HD-Digital)
+Star Wars - Obi-Wan Kenobi #3 (HD-Digital)
+Star Wars - Poe Dameron #20 (2017)
+Star Wars - Poe Dameron #26 (2018)
+Star Wars - Poe Dameron #28 (2018) 
+Star Wars - Return of the Jedi - Max Rebo #1 (HD-Digital)
+Star Wars - Revelations #1
+Star Wars - Sana Starros #4
+Star Wars - Target Vader #2 (2019)
+Star Wars - Target Vader #3 (2019)
+Star Wars - Target Vader #5
+Star Wars - Target Vader #6
+Star Wars - The High Republic #1
+Star Wars - The High Republic #10
+Star Wars - The High Republic #14
+Star Wars - The High Republic #4
+Star Wars - The High Republic #6
+Star Wars - The High Republic #8
+Star Wars - The High Republic #9
+Star Wars - The High Republic - Eye Of The Storm #1
+Star Wars - The High Republic - Shadows of Starlight #1 (HD-Digital)
+Star Wars - The High Republic - Shadows of Starlight #2 (HD-Digital)
+Star Wars - The High Republic - Shadows of Starlight #3
+Star Wars - The High Republic - Trail of Shadows #5
+Star Wars - The Last Jedi Adaptation #3 (2018)
+Star Wars - The Last Jedi Adaptation #4 (2018)
+Star Wars - The Mandalorian #3
+Star Wars - The Mandalorian #4
+Star Wars - The Mandalorian #5
+Star Wars - The Rise Of Kylo Ren #3
+Star Wars - Thrawn #2 (2018)
+Star Wars - Thrawn #3 (2018)
+Star Wars - Thrawn #4 (2018)
+Star Wars - Thrawn #5 (2018)
+Star Wars - Vader - Dark Visions #1 (2019)
+Star Wars - War Of The Bounty Hunters - 4-Lom & Zuckuss #1
+Star Wars Annual #3 (2017)
+Star Wars Annual #4 (2018)
+Swamp Thing + TPBs (Collection)
+Thanos #13 (2017)
+Thanos #8 (2017)
+The Authority (TPB)
+The Death Of Captain America (TPB)
+The Mighty Thor #702 (2017)
+The Mighty Thor #704 (2018)
+The Mighty Thor #706 (2018)
+The Mortal Thor #7
+The Power Fantasy #17
+The Power Fantasy #2
+The Punisher #14 (2017)
+The Punisher #221 (2018)
+The Punisher #225 (2018)
+The Punisher #226 (2018)
+The Punisher #227 (2018)
+The Punisher by Greg Rucka (TPB)
+Thunderbolts #1
+Thunderbolts Classic (TPB)
+Transformers #39
+Wade Wilson - Deadpool #11
+We are Robin (TPB)
+Weapon X #10 (2017)
+Weapon X #12 (2017)
+Weapon X #14 (2018)
+Weapon X #17 (2018)
+Weapon X #23 (2018)
+Weapon X #24 (2018)
+Weapon X #27 (2018)
+Weapon X #4 (2017)
+Weapon X #8 (2017)
+X-Men - Fantastic Four #1
+X-Men - Fantastic Four #4
