@@ -1567,7 +1567,8 @@ class GC(object):
                     #logger.fdebug('changed_title: %s' % series)
             #logger.fdebug('title: %s' % title)
             issues = r'%s' % issues
-            title = re.sub(issues, '', title).strip()
+            # remove the issue range as plain text, not as a regex (#1842)
+            title = title.replace(issues, '').strip()
             # kill any brackets in the issue line here.
             #logger.fdebug('issues-before: %s' % issues)
             issues = re.sub(r'[\(\)\[\]]', '', issues).strip()
@@ -1579,7 +1580,7 @@ class GC(object):
 
             crap = re.findall(r"\(.*?\)", title)
             for c in crap:
-                title = re.sub(c, '', title).strip()
+                title = title.replace(c, '').strip()
             if crap:
                 title= re.sub(r'[\(\)\[\]]', '', title).strip()
 
