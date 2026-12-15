@@ -34,7 +34,7 @@ import subprocess
 from subprocess import CalledProcessError, check_output
 
 import mylar
-from mylar import logger, helpers
+from mylar import logger, helpers, libraryroot
 
 
 if 'windows' not in platform.system().lower():
@@ -1939,6 +1939,11 @@ def validateAndCreateDirectory(dir, create=False, module=None, dmode=None):
         else:
             logger.warn('%s Could not find %s directory: %s' % (module, dirmode, dir))
             if create:
+                unavailable = libraryroot.library_unavailable(dir.rstrip()) if dir.strip() else None
+                if unavailable:
+                    # never make the folder under an empty mount point: it would fill the local disk
+                    logger.warn('%s Not creating %s directory %s: %s.' % (module, dirmode, dir, unavailable))
+                    return False
                 if dir.strip():
                     logger.info('%s Creating %s directory (%s) : %s' % (module, dirmode, mylar.CONFIG.CHMOD_DIR, dir))
                     s_perms = True   # only False once setperms() has failed

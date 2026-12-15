@@ -24,7 +24,7 @@ import sys
 import calendar
 
 import mylar
-from mylar import db, logger, helpers, filechecker
+from mylar import db, logger, helpers, filechecker, libraryroot
 
 def _mass_refresh_item(item, source_queue):
     time.sleep(3)
@@ -1129,6 +1129,12 @@ def forceRescan(ComicID, archive=None, module=None, recheck=False):
     myDB = db.DBConnection()
     # file check to see if issue exists
     rescan = myDB.selectone('SELECT * FROM comics WHERE ComicID=?', [ComicID]).fetchone()
+    # with the library share unmounted every file looks missing, and the rescan would turn
+    # every Downloaded issue into Archived - leave the series alone until the library is back.
+    unavailable = libraryroot.library_unavailable(archive or rescan['ComicLocation'], expect_content=True)
+    if unavailable:
+        logger.warn('%s Skipping the rescan of %s (%s): %s. Statuses are left as they are.' % (module, rescan['ComicName'], rescan['ComicYear'], unavailable))
+        return
     if rescan['AlternateSearch'] is not None:
         altnames = rescan['AlternateSearch'] + '##'
     else:
