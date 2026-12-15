@@ -323,7 +323,7 @@ def pullit(forcecheck=None, weeknumber=None, year=None):
                         while (n < comicend + 1):
                             comicnm = comicnm + " " + issname[n]
                             n+=1
-                        comcnm = re.sub('1 FOR \$1', '', comicnm).strip()
+                        comcnm = re.sub(r'1 FOR \$1', '', comicnm).strip()
                         #logger.info("Comicname: " + str(comicnm) )
                         #get remainder
                         try:
@@ -483,7 +483,7 @@ def pullit(forcecheck=None, weeknumber=None, year=None):
             try:
                 cl_d = mylar.filechecker.FileChecker()
                 cl_dyninfo = cl_d.dynamic_replace(row[3])
-                dynamic_name = re.sub('[\|\s]','', cl_dyninfo['mod_seriesname'].lower()).strip()
+                dynamic_name = re.sub(r'[\|\s]','', cl_dyninfo['mod_seriesname'].lower()).strip()
                 controlValueDict = {'COMIC': row[3],
                                     'ISSUE': row[2],
                                     'EXTRA': row[4]}
@@ -672,7 +672,7 @@ def pullitcheck(comic1off_name=None, comic1off_id=None, forcecheck=None, futurep
                 logger.fdebug("looking for : " + lines[cnt])
                 cl_d = mylar.filechecker.FileChecker()
                 cl_dyninfo = cl_d.dynamic_replace(lines[cnt])
-                dynamic_name = re.sub('[\|\s]','', cl_dyninfo['mod_seriesname'].lower()).strip()
+                dynamic_name = re.sub(r'[\|\s]','', cl_dyninfo['mod_seriesname'].lower()).strip()
                 sqlsearch = '%' + dynamic_name + '%'
                 logger.fdebug("searchsql: " + sqlsearch)
                 if futurepull is None:
@@ -786,8 +786,8 @@ def pullitcheck(comic1off_name=None, comic1off_id=None, forcecheck=None, futurep
                                         if date_downloaded is None:
                                             continue
                                 if chktype == 'series':
-                                    latest_int = helpers.issuedigits(latestiss)
-                                    weekiss_int = helpers.issuedigits(week['ISSUE'])
+                                    latest_int = helpers.issue_number_parser(latestiss).asInt
+                                    weekiss_int = helpers.issue_number_parser(week['ISSUE']).asInt
                                     logger.fdebug('comparing ' + str(latest_int) + ' to ' + str(weekiss_int))
                                     if (latest_int > weekiss_int) and (latest_int != 0 or weekiss_int != 0):
                                         logger.fdebug(str(week['ISSUE']) + ' should not be the next issue in THIS volume of the series.')
@@ -1137,8 +1137,8 @@ def new_pullcheck(weeknumber, pullyear, comic1off_name=None, comic1off_id=None, 
                                     if date_downloaded is None:
                                         continue
                             if chktype == 'series':
-                                latest_int = helpers.issuedigits(latestiss)
-                                weekiss_int = helpers.issuedigits(week['issue'])
+                                latest_int = helpers.issue_number_parser(latestiss).asInt
+                                weekiss_int = helpers.issue_number_parser(week['issue']).asInt
                                 logger.fdebug('comparing ' + str(latest_int) + ' to ' + str(weekiss_int))
                                 if (latest_int > weekiss_int) and (latest_int != 0 or weekiss_int != 0):
                                     logger.fdebug(str(week['issue']) + ' should not be the next issue in THIS volume of the series.')
@@ -1434,7 +1434,7 @@ def check(fname, txt):
 
 def loaditup(comicname, comicid, issue, chktype):
     myDB = db.DBConnection()
-    issue_number = helpers.issuedigits(issue)
+    issue_number = helpers.issue_number_parser(issue).asInt
     if chktype == 'annual':
         typedisplay = 'annual issue'
         logger.fdebug('[' + comicname + '] trying to locate ' + str(typedisplay) + ' ' + str(issue) + ' to do comparitive issue analysis for pull-list')
@@ -1586,8 +1586,9 @@ def send2read(comicid, issueid, issuenum):
     if mylar.CONFIG.SEND2READ:
         logger.info(module + " Send to Reading List enabled for new pulls. Adding to your readlist in the status of 'Added'")
         if issueid is None:
-            chkthis = myDB.selectone('SELECT * FROM issues WHERE ComicID=? AND Int_IssueNumber=?', [comicid, helpers.issuedigits(issuenum)]).fetchone()
-            annchk = myDB.selectone('SELECT * FROM annuals WHERE ComicID=? AND Int_IssueNumber=? AND NOT Deleted', [comicid, helpers.issuedigits(issuenum)]).fetchone()
+            int_issuenum = helpers.issue_number_parser(issuenum).asInt
+            chkthis = myDB.selectone('SELECT * FROM issues WHERE ComicID=? AND Int_IssueNumber=?', [comicid, int_issuenum]).fetchone()
+            annchk = myDB.selectone('SELECT * FROM annuals WHERE ComicID=? AND Int_IssueNumber=? AND NOT Deleted', [comicid, int_issuenum]).fetchone()
             if chkthis is None and annchk is None:
                 logger.warn(module + ' Unable to locate issue within your series watchlist.')
                 return
@@ -1667,14 +1668,14 @@ def future_check():
                     logger.fdebug('Publisher of series to be added: ' + str(ser['Publisher']))
                     for sr in searchresults:
                         logger.fdebug('Comparing ' + sr['name'] + ' - to - ' + ser['ComicName'])
-                        tmpsername = re.sub('[\'\*\^\%\$\#\@\!\/\,\.\:\(\)]', '', ser['ComicName']).strip()
-                        tmpsrname = re.sub('[\'\*\^\%\$\#\@\!\/\,\.\:\(\)]', '', sr['name']).strip()
-                        tmpsername = re.sub('\-', '', tmpsername)
+                        tmpsername = re.sub(r'[\'\*\^\%\$\#\@\!\/\,\.\:\(\)]', '', ser['ComicName']).strip()
+                        tmpsrname = re.sub(r'[\'\*\^\%\$\#\@\!\/\,\.\:\(\)]', '', sr['name']).strip()
+                        tmpsername = re.sub(r'\-', '', tmpsername)
                         if tmpsername.lower().startswith('the '):
                             tmpsername = re.sub('the ', '', tmpsername.lower()).strip()
                         else:
                             tmpsername = re.sub(' the ', '', tmpsername.lower()).strip()
-                        tmpsrname = re.sub('\-', '', tmpsrname)
+                        tmpsrname = re.sub(r'\-', '', tmpsrname)
                         if tmpsrname.lower().startswith('the '):
                             tmpsrname = re.sub('the ', '', tmpsrname.lower()).strip()
                         else:
@@ -1689,8 +1690,8 @@ def future_check():
                         search_results.append({'name':    tmpsrname,
                                                'comicid':  sr['comicid']})
 
-                        tmpsername = re.sub('\s', '', tmpsername).strip()
-                        tmpsrname = re.sub('\s', '', tmpsrname).strip()
+                        tmpsername = re.sub(r'\s', '', tmpsername).strip()
+                        tmpsrname = re.sub(r'\s', '', tmpsrname).strip()
 
                         logger.fdebug('Comparing modified names: ' + tmpsrname + ' - to - ' + tmpsername)
                         if tmpsername.lower() == tmpsrname.lower():
@@ -1803,4 +1804,3 @@ def future_check_add(comicid, serinfo, chkthewanted=None, theissdate=None):
     logger.info('Removed ' + ser['ComicName'] + ' (' + str(theissdate) + ') from the future upcoming list as it is now added.')
 
     return
-

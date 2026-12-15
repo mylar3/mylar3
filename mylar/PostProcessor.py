@@ -374,6 +374,10 @@ class PostProcessor(object):
             self._log('nzb folder: %s' % self.nzb_folder)
             logger.fdebug('%s nzb name: %s' % (module, self.nzb_name))
             logger.fdebug('%s nzb folder: %s' % (module, self.nzb_folder))
+
+            # Reset manual_arclist at the beginning of the process
+            manual_arclist = []
+
             if self.ddl is False:
                 if mylar.USE_SABNZBD==1:
                     if self.nzb_name != 'Manual Run':
@@ -440,15 +444,15 @@ class PostProcessor(object):
                         return self.queue.put(self.valreturn)
                     logger.info('I have located %s files that I should be able to post-process. Continuing...' % filelist['comiccount'])
                 else:
-                    if all([self.comicid is None, '_' not in self.issueid]):
-                         cid = myDB.selectone('SELECT ComicID FROM issues where IssueID=?', [str(self.issueid)]).fetchone()
-                         self.comicid = cid[0]
+                    if self.comicid is None and self.issueid is not None and '_' not in str(self.issueid):
+                        cid = myDB.selectone('SELECT ComicID FROM issues where IssueID=?', [str(self.issueid)]).fetchone()
+                        self.comicid = cid[0]
                     else:
-                         if '_' in self.issueid:
-                             logger.fdebug('Story Arc post-processing request detected.')
-                             self.issuearcid = self.issueid
-                             self.issueid = None
-                             logger.fdebug('%s Now post-processing directly against StoryArcs -  ComicID: %s / IssueArcID: %s' % (module, self.comicid, self.issuearcid))
+                        if self.issueid is not None and '_' in str(self.issueid):
+                            logger.fdebug('Story Arc post-processing request detected.')
+                            self.issuearcid = self.issueid
+                            self.issueid = None
+                            logger.fdebug('%s Now post-processing directly against StoryArcs -  ComicID: %s / IssueArcID: %s' % (module, self.comicid, self.issuearcid))
                     if self.issueid is not None:
                         logger.fdebug('%s Now post-processing directly against ComicID: %s / IssueID: %s' % (module, self.comicid, self.issueid))
                     if self.issuearcid is None:
@@ -481,7 +485,7 @@ class PostProcessor(object):
                 manual_list = []
                 for fl in filelist['comiclist']:
                     if all([fl['series_name'] is not None, fl['series_name'] != '']) and mylar.CONFIG.IGNORE_COVERS is True:
-                        cvchk = re.sub('[\s\s+\_\.]', '', fl['series_name']).lower()
+                        cvchk = re.sub(r'[\s\s+\_\.]', '', fl['series_name']).lower()
                         if any(['coveronly' in cvchk, 'coversonly' in cvchk]):
                             logger.fdebug('Cover only detected. Ignoring result.')
                             continue
@@ -517,17 +521,17 @@ class PostProcessor(object):
                             mod_altseriesname = re.sub('2021annual', '', mod_altseriesname, flags=re.I).strip()
                             mod_altseriesname = re.sub('annual', '', mod_altseriesname, flags=re.I).strip()
                             mod_altseriesname = re.sub('special', '', mod_altseriesname, flags=re.I).strip()
-                        if not any(re.sub('[\|\s]', '', mod_altseriesname).lower() == x for x in loopchk):
-                            loopchk.append(re.sub('[\|\s]', '', mod_altseriesname.lower()))
+                        if not any(re.sub(r'[\|\s]', '', mod_altseriesname).lower() == x for x in loopchk):
+                            loopchk.append(re.sub(r'[\|\s]', '', mod_altseriesname.lower()))
 
                     for x in alt_list:
                         cname = x['AS_DyComicName']
                         for ab in x['AS_Alt']:
                             tmp_ab = re.sub(' ', '', ab)
                             tmp_mod_seriesname = re.sub(' ', '', mod_seriesname)
-                            if re.sub('\|', '', tmp_mod_seriesname.lower()).strip() == re.sub('\|', '', tmp_ab.lower()).strip():
-                                if not any(re.sub('[\|\s]', '', cname.lower()) == x for x in loopchk):
-                                    loopchk.append(re.sub('[\|\s]', '', cname.lower()))
+                            if re.sub(r'\|', '', tmp_mod_seriesname.lower()).strip() == re.sub(r'\|', '', tmp_ab.lower()).strip():
+                                if not any(re.sub(r'[\|\s]', '', cname.lower()) == x for x in loopchk):
+                                    loopchk.append(re.sub(r'[\|\s]', '', cname.lower()))
 
                     if all([mylar.CONFIG.ANNUALS_ON, 'annual' in mod_seriesname.lower()]) or all([mylar.CONFIG.ANNUALS_ON, 'special' in mod_seriesname.lower()]):
                         mod_seriesname = re.sub('2021annual', '', mod_seriesname, flags=re.I).strip()
@@ -535,8 +539,8 @@ class PostProcessor(object):
                         mod_seriesname = re.sub('special', '', mod_seriesname, flags=re.I).strip()
 
                     #make sure we add back in the original parsed filename here.
-                    if not any(re.sub('[\|\s]', '', mod_seriesname).lower() == x for x in loopchk):
-                        loopchk.append(re.sub('[\|\s]', '', mod_seriesname.lower()))
+                    if not any(re.sub(r'[\|\s]', '', mod_seriesname).lower() == x for x in loopchk):
+                        loopchk.append(re.sub(r'[\|\s]', '', mod_seriesname.lower()))
 
                     if any([self.issueid is not None, self.comicid is not None]) and fl['issueid'] is None:
                         comicseries = myDB.select('SELECT * FROM comics WHERE ComicID=?', [self.comicid])
@@ -548,7 +552,13 @@ class PostProcessor(object):
                             tmp_manual_list = {}
                             tmp_oneoff = {}
                             logger.info('issueid detected in filename: %s' % fl['issueid'])
-                            ssi = myDB.selectone('SELECT ComicID, IssueID, IssueArcID, IssueNumber, ComicName, SeriesYear, StoryArc, StoryArcID, Publisher, Volume, ReadingOrder FROM storyarcs WHERE IssueID=?', [fl['issueid']]).fetchone()
+                            try:
+                                ssi = myDB.selectone(
+                                    'SELECT ComicID, IssueID, IssueArcID, IssueNumber, ComicName, SeriesYear, StoryArc, StoryArcID, Publisher, Volume, ReadingOrder FROM storyarcs WHERE IssueID=?',
+                                    [fl['issueid']]).fetchone()
+                            except Exception as e:
+                                logger.error(f"Database error when querying storyarcs: {e}")
+                                ssi = None
                             if ssi is not None:
                                 annualtype = None
                                 annualseries = None
@@ -573,22 +583,40 @@ class PostProcessor(object):
                                               "Volume":          ssi['Volume'],
                                               "ComicName":       ssi['ComicName']}
 
-                            csi = myDB.selectone('SELECT i.ComicID, i.IssueID, i.Issue_Number, c.ComicName, c.ComicYear, c.AgeRating FROM comics as c JOIN issues as i ON c.ComicID = i.ComicID WHERE i.IssueID=?', [fl['issueid']]).fetchone()
+                            try:
+                                csi = myDB.selectone(
+                                    'SELECT i.ComicID, i.IssueID, i.Issue_Number, c.ComicName, c.ComicYear, c.AgeRating FROM comics as c JOIN issues as i ON c.ComicID = i.ComicID WHERE i.IssueID=?',
+                                    [fl['issueid']]).fetchone()
+                            except Exception as e:
+                                logger.error(f"Database error when querying comics/issues: {e}")
+                                csi = None
                             if csi is None:
-                                csi = myDB.selectone('SELECT a.ComicID as comicid, a.IssueID, a.Issue_Number, a.ReleaseComicName, c.ComicName, c.ComicYear, c.AgeRating FROM comics as c JOIN annuals as a ON c.ComicID = a.ComicID WHERE a.IssueID=? AND NOT a.Deleted', [fl['issueid']]).fetchone()
+                                try:
+                                    csi = myDB.selectone(
+                                        'SELECT i.ComicID, i.IssueID, i.Issue_Number, c.ComicName, c.ComicYear, c.AgeRating FROM comics as c JOIN issues as i ON c.ComicID = i.ComicID WHERE i.IssueID=?',
+                                        [fl['issueid']]).fetchone()
+                                except Exception as e:
+                                    logger.error(f"Database error when querying comics/issues: {e}")
+                                    csi = None
                                 if csi is not None:
                                     annchk = 'yes'
 
                             osi = None
                             if all([csi is None, ssi is None]):
-                                osi = myDB.selectone('select s.Issue_Number, s.ComicName, s.IssueID, s.ComicID, w.seriesyear FROM snatched AS s INNER JOIN nzblog AS n ON s.IssueID = n.IssueID INNER JOIN weekly AS w ON s.IssueID = w.IssueID WHERE s.IssueID = ? AND n.OneOff = 1 AND s.ComicName IS NOT NULL', [fl['issueid']]).fetchone()
+                                try:
+                                    osi = myDB.selectone(
+                                        'select s.Issue_Number, s.ComicName, s.IssueID, s.ComicID, w.seriesyear FROM snatched AS s INNER JOIN nzblog AS n ON s.IssueID = n.IssueID INNER JOIN weekly AS w ON s.IssueID = w.IssueID WHERE s.IssueID = ? AND n.OneOff = 1 AND s.ComicName IS NOT NULL',
+                                        [fl['issueid']]).fetchone()
+                                except Exception as e:
+                                    logger.error(f"Database error when querying snatched/nzblog/weekly: {e}")
+                                    osi = None
                                 if osi is not None:
-                                    tmp_oneoff = {"ComicID":         osi['ComicID'],
-                                                  "IssueID":         osi['IssueID'],
-                                                  "IssueNumber":     osi['Issue_Number'],
-                                                  "ComicName":       osi['ComicName'],
-                                                  "SeriesYear":      osi['seriesyear'],
-                                                  "One-Off":         True}
+                                    tmp_oneoff = {"ComicID": osi['ComicID'],
+                                                  "IssueID": osi['IssueID'],
+                                                  "IssueNumber": osi['Issue_Number'],
+                                                  "ComicName": osi['ComicName'],
+                                                  "SeriesYear": osi['seriesyear'],
+                                                  "One-Off": True}
                                     self.oneoffinlist = True
 
                             if any([csi is not None, ssi is not None, osi is not None]):
@@ -599,6 +627,9 @@ class PostProcessor(object):
                                         t_mp = pathlib.Path(fl['comiclocation'])
                                         tpath = str(t_mp.parents[0])
                                         tname = str(pathlib.Path(fl['comiclocation']).name)
+                                    elif os.path.isfile(os.path.join(fl['comiclocation'], fl['comicfilename'])) and fl['comicfilename'].lower().endswith((".cbz", ".cbr")):
+                                        tname = fl['comicfilename']
+                                        tpath = fl['comiclocation']
                                     else:
                                         tname = str(pathlib.Path(fl['comiclocation']).name)
                                         tpath = fl['comiclocation']
@@ -763,10 +794,10 @@ class PostProcessor(object):
 
                     if not comicseries or orig_seriesname != mod_seriesname:
                         if any(['special' in orig_seriesname.lower(), 'annual' in orig_seriesname.lower()]) and all([mylar.CONFIG.ANNUALS_ON, orig_seriesname != mod_seriesname]):
-                            if not any(re.sub('[\|\s]', '', orig_seriesname).lower() == x for x in loopchk):
-                                loopchk.append(re.sub('[\|\s]', '', orig_seriesname.lower()))
-                                tmpsql = "SELECT * FROM comics WHERE DynamicComicName IN ({seq}) COLLATE NOCASE".format(seq=','.join('?' * len(loopchk)))
-                                comicseries = myDB.select(tmpsql, tuple(loopchk))
+                            if not any(re.sub(r'[\|\s]', '', orig_seriesname).lower() == x for x in loopchk):
+                                loopchk.append(re.sub(r'[\|\s]', '', orig_seriesname.lower()))
+                            tmpsql = "SELECT * FROM comics WHERE DynamicComicName IN ({seq}) COLLATE NOCASE".format(seq=','.join('?' * len(loopchk)))
+                            comicseries = myDB.select(tmpsql, tuple(loopchk))
                                 #if not comicseries:
                                 #    logger.error('[%s][%s] No Series named %s - checking against Story Arcs (just in case). If I do not find anything, maybe you should be running Import?' % (module, fl['comicfilename'], fl['series_name']))
                                 #    continue
@@ -775,8 +806,9 @@ class PostProcessor(object):
                         logger.info('Now checking: %s [%s]' % (wv['ComicName'], wv['ComicID']))
                         #do some extra checks in here to ignore these types:
                         # check for valid issue number - if not, don't even bother checking it
+                        # TODO Not sure why this is here.  If it catches any exception, then it's going to cause problems further down.
                         try:
-                            tmp_iss = helpers.issuedigits(fl['issue_number'])
+                            tmp_iss = helpers.issue_number_parser(fl['issue_number']).asInt
                         except Exception as e:
                             logger.warn('Unable to determine issue number. This is a no-go, Captain [%s]' % (e,))
 
@@ -942,6 +974,7 @@ class PostProcessor(object):
                     for cs in watchvals:
                         wm = filechecker.FileChecker(watchcomic=cs['ComicName'], Publisher=cs['ComicPublisher'], AlternateSearch=cs['AlternateSearch'], manual=cs['WatchValues'])
                         watchmatch = wm.matchIT(fl)
+                        
                         if watchmatch['process_status'] == 'fail':
                             nm+=1
                             continue
@@ -949,9 +982,9 @@ class PostProcessor(object):
                             try:
                                 if (any([cs['WatchValues']['Type'] == 'TPB', cs['WatchValues']['Type'] == 'HC', cs['WatchValues']['Type'] == 'GN']) and cs['WatchValues']['Total'] > 1) or all([cs['WatchValues']['Type'] == 'One-Shot', cs['WatchValues']['Total'] == 1]):
                                     if watchmatch['series_volume'] is not None:
-                                        just_the_digits = re.sub('[^0-9]', '', watchmatch['series_volume']).strip()
+                                        just_the_digits = re.sub(r'[^0-9]', '', watchmatch['series_volume']).strip()
                                     else:
-                                        just_the_digits = re.sub('[^0-9.-]', '', watchmatch['justthedigits']).strip()
+                                        just_the_digits = re.sub(r'[^0-9.\-\u00BC-\u00BE\u2150-\u215E\u221E]', '', watchmatch['justthedigits']).strip()
                                 else:
                                     just_the_digits = watchmatch['justthedigits']
                             except Exception as e:
@@ -961,7 +994,7 @@ class PostProcessor(object):
 
                             if just_the_digits is not None:
                                 temploc= just_the_digits.replace('_', ' ')
-                                temploc = re.sub('[\#\']', '', temploc)
+                                temploc = re.sub(r'[\#\']', '', temploc)
                                 #logger.fdebug('temploc: %s' % temploc)
                             else:
                                 if any([cs['WatchValues']['Type'] == 'TPB', cs['WatchValues']['Type'] == 'GN', cs['WatchValues']['Type'] == 'HC', cs['WatchValues']['Type'] == 'One-Shot']):
@@ -978,24 +1011,23 @@ class PostProcessor(object):
                                 biannchk = re.sub('-', '', temploc.lower()).strip()
                                 if 'biannual' in biannchk:
                                     logger.fdebug('%s Bi-Annual detected.' % module)
-                                    fcdigit = helpers.issuedigits(re.sub('biannual', '', str(biannchk)).strip())
+                                    fcdigit = helpers.issue_number_parser(re.sub('biannual', '', str(biannchk)).strip()).asInt
                                 else:
                                     if 'annual' in temploc.lower():
                                         year_check = re.findall(r'(\d{4})(?=[\s]|annual\b|$)', temploc, flags=re.I)
                                         if year_check:
                                             ann_line = '%s annual' % year_check[0]
-                                            fcdigit = helpers.issuedigits(re.sub(ann_line, '', str(temploc.lower())).strip())
-                                            #fcdigit = helpers.issuedigits(re.sub('2021 annual', '', str(temploc.lower())).strip())
-                                        fcdigit = helpers.issuedigits(re.sub('annual', '', str(temploc.lower())).strip())
+                                            fcdigit = helpers.issue_number_parser(re.sub(ann_line, '', str(temploc.lower())).strip()).asInt
+                                        fcdigit = helpers.issue_number_parser(re.sub('annual', '', str(temploc.lower())).strip()).asInt
                                     else:
-                                        fcdigit = helpers.issuedigits(re.sub('special', '', str(temploc.lower())).strip())
+                                        fcdigit = helpers.issue_number_parser(re.sub('special', '', str(temploc.lower())).strip()).asInt
                                     logger.fdebug('%s Annual/Special detected [%s]. ComicID assigned as %s' % (module, fcdigit, cs['ComicID']))
                                 annchk = "yes"
                                 issuechk = myDB.select("SELECT * from annuals WHERE ComicID=? AND Int_IssueNumber=? AND NOT Deleted", [cs['ComicID'], fcdigit])
                             else:
                                 annchk = "no"
                                 if temploc is not None:
-                                    fcdigit = helpers.issuedigits(temploc)
+                                    fcdigit = helpers.issue_number_parser(temploc).asInt
                                     issuechk = myDB.select("SELECT * from issues WHERE ComicID=? AND Int_IssueNumber=?", [cs['ComicID'], fcdigit])
                                 else:
                                     fcdigit = None
@@ -1035,7 +1067,9 @@ class PostProcessor(object):
                                     continue
 
                             for isc in issuechk:
-                                if any([temploc is not None, temploc != 999999999999999]) and all([annchk =='no', helpers.issuedigits(temploc) != helpers.issuedigits(isc['Issue_Number'])]) or all([annchk == 'yes', helpers.issuedigits(re.sub('annual', '', temploc.lower()).strip()) != helpers.issuedigits(isc['Issue_Number'])]):
+                                if (any([temploc is not None, temploc != 999999999999999]) and 
+                                        all([annchk =='no', helpers.issue_number_parser(temploc).asInt != helpers.issue_number_parser(isc['Issue_Number']).asInt]) or 
+                                        all([annchk == 'yes', helpers.issue_number_parser(re.sub('annual', '', temploc.lower()).strip()).asInt != helpers.issue_number_parser(isc['Issue_Number']).asInt])):
                                     logger.fdebug('issues dont match. Skipping')
                                     continue
 
@@ -1134,7 +1168,7 @@ class PostProcessor(object):
                                             tmpseriesname = re.sub('2021annual', '', tmpseriesname, flags=re.I).strip()
                                             tmpseriesname = re.sub('annual', '', tmpseriesname, flags=re.I).strip()
                                             tmpseriesname = re.sub('special', '', tmpseriesname, flags=re.I).strip()
-                                        dynamic_seriesname = re.sub('[\|\s]','', tmpseriesname.lower()).strip()
+                                        dynamic_seriesname = re.sub(r'[\|\s]','', tmpseriesname.lower()).strip()
 
                                         alts = []
                                         for x in alt_list:
@@ -1154,7 +1188,7 @@ class PostProcessor(object):
                                                     week_dynamicname = re.sub('annual', '', week_dynamicname, flags=re.I).strip()
                                                     week_dynamicname = re.sub('special', '', week_dynamicname, flags=re.I).strip()
                                                 week_issue = test[2]
-                                                week_intissue = helpers.issuedigits(week_issue)
+                                                week_intissue = helpers.issue_number_parser(week_issue).asInt
                                                 logger.fdebug('week_dynamicname: %s / dynamic_seriesname: %s' % (week_dynamicname,dynamic_seriesname))
                                                 logger.fdebug('week_intissue: %s / fcdigit: %s' % (week_intissue, fcdigit))
                                                 logger.fdebug('last issue for series listed as #%s in week %s, %s' % (week_issue, test[3], test[4]))
@@ -1319,7 +1353,7 @@ class PostProcessor(object):
                             xmld2 = xmld.dynamic_replace(watchmatch['series_name']) #helpers.conversion(watchmatch['series_name']))
                             xfile = xmld2['mod_seriesname'].lower()
 
-                            if re.sub('\|', '', xseries) == re.sub('\|', '', xfile):
+                            if re.sub(r'\|', '', xseries) == re.sub(r'\|', '', xfile):
                                 logger.fdebug('%s[DEFINITIVE-NAME MATCH] Definitive name match exactly to : %s [%s]' % (module, watchmatch['series_name'], cs['ComicID']))
                                 if len(manual_list) > 1:
                                     manual_list = [item for item in manual_list if all([item['IssueID'] == isc['IssueID'], item['AnnualType'] is not None]) or all([item['IssueID'] == isc['IssueID'], item['ComicLocation'] == clocation]) or all([item['IssueID'] != isc['IssueID'], item['ComicLocation'] != clocation])]
@@ -1434,7 +1468,7 @@ class PostProcessor(object):
 
                                     if just_the_digits is not None:
                                         temploc= just_the_digits.replace('_', ' ')
-                                        temploc = re.sub('[\#\']', '', temploc)
+                                        temploc = re.sub(r'[\#\']', '', temploc)
                                         #logger.fdebug('temploc: %s' % temploc)
                                     else:
                                         if any([v[i]['WatchValues']['Type'] == 'TPB', v[i]['WatchValues']['Type'] == 'GN', v[i]['WatchValues']['Type'] == 'HC', v[i]['WatchValues']['Type'] == 'One-Shot']):
@@ -1442,7 +1476,8 @@ class PostProcessor(object):
                                         else:
                                             temploc = None
 
-                                    if any([temploc is not None ,temploc != 999999999999999]) and helpers.issuedigits(temploc) != helpers.issuedigits(v[i]['ArcValues']['IssueNumber']):
+                                    if (any([temploc is not None ,temploc != 999999999999999]) and 
+                                            helpers.issue_number_parser(temploc).asInt != helpers.issue_number_parser(v[i]['ArcValues']['IssueNumber']).asInt):
                                         #logger.fdebug('issues dont match. Skipping')
                                         i+=1
                                         continue
@@ -1452,19 +1487,18 @@ class PostProcessor(object):
                                             biannchk = re.sub('-', '', temploc.lower()).strip()
                                             if 'biannual' in biannchk:
                                                 logger.fdebug('%s Bi-Annual detected.' % module)
-                                                fcdigit = helpers.issuedigits(re.sub('biannual', '', str(biannchk)).strip())
+                                                fcdigit = helpers.issue_number_parser(re.sub('biannual', '', str(biannchk)).strip()).asInt
                                                 annualtype = 'BiAnnual'
                                             else:
                                                 if 'annual' in temploc.lower():
                                                     year_check = re.findall(r'(\d{4})(?=[\s]|annual\b|$)', temploc, flags=re.I)
                                                     if year_check:
                                                         ann_line = '%s annual' % year_check[0]
-                                                        fcdigit = helpers.issuedigits(re.sub(ann_line, '', str(temploc.lower())).strip())
-                                                        #fcdigit = helpers.issuedigits(re.sub('2021 annual', '', str(temploc.lower())).strip())
-                                                    fcdigit = helpers.issuedigits(re.sub('annual', '', str(temploc.lower())).strip())
+                                                        fcdigit = helpers.issue_number_parser(re.sub(ann_line, '', str(temploc.lower())).strip()).asInt
+                                                    fcdigit = helpers.issue_number_parser(re.sub('annual', '', str(temploc.lower())).strip()).asInt
                                                     annualtype = 'Annual'
                                                 else:
-                                                    fcdigit = helpers.issuedigits(re.sub('special', '', str(temploc.lower())).strip())
+                                                    fcdigit = helpers.issue_number_parser(re.sub('special', '', str(temploc.lower())).strip()).asInt
                                                     annualtype = 'Special'
                                                 logger.fdebug('%s %s detected [%s]. ComicID assigned as %s' % (module, annualtype, fcdigit, v[i]['WatchValues']['ComicID']))
                                             annchk = "yes"
@@ -1472,7 +1506,7 @@ class PostProcessor(object):
                                         else:
                                             annchk = "no"
                                             if temploc is not None:
-                                                fcdigit = helpers.issuedigits(temploc)
+                                                fcdigit = helpers.issue_number_parser(temploc).asInt
                                                 issuechk = myDB.select("SELECT * from storyarcs WHERE ComicID=? AND Int_IssueNumber=?", [v[i]['WatchValues']['ComicID'], fcdigit])
                                             else:
                                                 fcdigit = None
@@ -1703,7 +1737,7 @@ class PostProcessor(object):
                                 xseries = xmld1['mod_seriesname'].lower()
                                 xmld2 = xmld.dynamic_replace(arcmatch['series_name']) #helpers.conversion(watchmatch['series_name']))
                                 xfile = xmld2['mod_seriesname'].lower()
-                                if re.sub('\|', '', xseries) == re.sub('\|', '', xfile):
+                                if re.sub(r'\|', '', xseries) == re.sub(r'\|', '', xfile):
                                     logger.fdebug('%s[DEFINITIVE-NAME MATCH] Definitive name match exactly to : %s [%s]' % (module, arcmatch['series_name'], x['ComicID']))
                                     keep_match.append(x['IssueID'])
                                     self.matched = True
@@ -1778,7 +1812,7 @@ class PostProcessor(object):
 
                                         if just_the_digits is not None:
                                             temploc= just_the_digits.replace('_', ' ')
-                                            temploc = re.sub('[\#\']', '', temploc)
+                                            temploc = re.sub(r'[\#\']', '', temploc)
                                             logger.fdebug('temploc: %s' % temploc)
                                         else:
                                             temploc = None
@@ -1789,20 +1823,23 @@ class PostProcessor(object):
                                             biannchk = re.sub('-', '', temploc.lower()).strip()
                                             if 'biannual' in biannchk:
                                                 logger.fdebug('%s Bi-Annual detected.' % module)
-                                                fcdigit = helpers.issuedigits(re.sub('biannual', '', str(biannchk)).strip())
+                                                fcdigit = helpers.issue_number_parser(re.sub('biannual', '', str(biannchk)).strip()).asInt
                                             else:
                                                 year_check = re.findall(r'(\d{4})(?=[\s]|annual\b|$)', temploc, flags=re.I)
                                                 if year_check:
                                                     ann_line = '%s annual' % year_check[0]
-                                                    fcdigit = helpers.issuedigits(re.sub(ann_line, '', str(temploc.lower())).strip())
+                                                    fcdigit = helpers.issue_number_parser(re.sub(ann_line, '', str(temploc.lower())).strip()).asInt
                                                     #fcdigit = helpers.issuedigits(re.sub('2021 annual', '', str(temploc.lower())).strip())
-                                                fcdigit = helpers.issuedigits(re.sub('annual', '', str(temploc.lower())).strip())
+                                                fcdigit = helpers.issue_number_parser(re.sub('annual', '', str(temploc.lower())).strip()).asInt
                                                 logger.fdebug('%s Annual detected [%s]. ComicID assigned as %s' % (module, fcdigit, ofv['ComicID']))
                                             annchk = "yes"
                                         else:
-                                            fcdigit = helpers.issuedigits(temploc)
+                                            fcdigit = helpers.issue_number_parser(temploc).asInt
 
-                                    if temploc is not None and fcdigit == helpers.issuedigits(ofv['Issue_Number']) or all([temploc is None, helpers.issuedigits(ofv['Issue_Number']) == '1']):
+                                    if (temploc is not None and 
+                                        fcdigit == helpers.issue_number_parser(ofv['Issue_Number']).asInt or
+                                        # TODO Is this check not redundant?  The helper always returns a (large) integer
+                                          all([temploc is None, helpers.issue_number_parser(ofv['Issue_Number']).asInt == '1'])):
                                         if watchmatch['sub']:
                                             clocation = os.path.join(watchmatch['comiclocation'], watchmatch['sub'], watchmatch['comicfilename']) #helpers.conversion(watchmatch['comicfilename']))
                                             if not os.path.exists(clocation):
@@ -1857,6 +1894,13 @@ class PostProcessor(object):
 
                             crcvalue = helpers.crc(ofilename)
 
+                            # Set default values
+                            odir = os.path.split(ofilename)[0]
+                            dfilename = os.path.split(ofilename)[1]
+                            grab_src = ofilename
+                            grab_dst = os.path.join(grdst, dfilename)
+                            src_location = ofilename
+
                             if mylar.CONFIG.CMTAG_START_YEAR_AS_VOLUME:
                                 vol_label = ml['SeriesYear']
                             else:
@@ -1896,19 +1940,15 @@ class PostProcessor(object):
                                         odir = os.path.split(metaresponse)[0]
                                         ofilename = os.path.split(metaresponse)[1]
                                         ext = os.path.splitext(metaresponse)[1]
-                                        logger.info('%s Sucessfully wrote metadata to .cbz (%s) - Continuing..' % (module, ofilename))
-                                        self._log('Sucessfully wrote metadata to .cbz (%s) - proceeding...' % ofilename)
+                                        logger.info('%s Sucessfully wrote metadata to .cbz (%s) - Continuing..' % (module, metaresponse))
+                                        self._log('Sucessfully wrote metadata to .cbz (%s) - proceeding...' % metaresponse)
+
+                                        src_location = os.path.split(metaresponse)[0]
+                                        grab_src = metaresponse
 
                                     dfilename = ofilename
                                 else:
                                     dfilename = ml['Filename']
-
-                                if metaresponse:
-                                    src_location = odir
-                                    grab_src = os.path.join(src_location, ofilename)
-                                else:
-                                    src_location = ofilename
-                                    grab_src = ofilename
 
                                 logger.fdebug('%s Source Path : %s' % (module, grab_src))
 
@@ -2032,16 +2072,16 @@ class PostProcessor(object):
                         # let's change all space to decimals for simplicity
                         logger.fdebug('[NZBNAME]: ' + nzbname)
                         #gotta replace & or escape it
-                        nzbname = re.sub("\&", 'and', nzbname)
-                        nzbname = re.sub('[\,\:\?\'\+]', '', nzbname)
-                        nzbname = re.sub('[\(\)]', ' ', nzbname)
+                        nzbname = re.sub(r"\&", 'and', nzbname)
+                        nzbname = re.sub(r'[\,\:\?\'\+]', '', nzbname)
+                        nzbname = re.sub(r'[\(\)]', ' ', nzbname)
                         logger.fdebug('[NZBNAME] nzbname (remove chars): ' + nzbname)
                         nzbname = re.sub('.cbr', '', nzbname).strip()
                         nzbname = re.sub('.cbz', '', nzbname).strip()
-                        nzbname = re.sub('[\.\_]', ' ', nzbname).strip()
-                        nzbname = re.sub('\s+', ' ', nzbname)  #make sure we remove the extra spaces.
+                        nzbname = re.sub(r'[\.\_]', ' ', nzbname).strip()
+                        nzbname = re.sub(r'\s+', ' ', nzbname)  #make sure we remove the extra spaces.
                         logger.fdebug('[NZBNAME] nzbname (remove extensions, double spaces, convert underscores to spaces): ' + nzbname)
-                        nzbname = re.sub('\s', '.', nzbname)
+                        nzbname = re.sub(r'\s', '.', nzbname)
 
                         logger.fdebug('%s After conversions, nzbname is : %s' % (module, nzbname))
                         self._log("nzbname: %s" % nzbname)
@@ -2052,7 +2092,7 @@ class PostProcessor(object):
                             self._log("Failure - could not initially locate nzbfile in my database to rename.")
                             logger.fdebug('%s Failure - could not locate nzbfile initially' % module)
                             # if failed on spaces, change it all to decimals and try again.
-                            nzbname = re.sub('[\(\)]', '', str(nzbname))
+                            nzbname = re.sub(r'[\(\)]', '', str(nzbname))
                             self._log("trying again with this nzbname: %s" % nzbname)
                             logger.fdebug('%s Trying to locate nzbfile again with nzbname of : %s' % (module, nzbname))
                             nzbiss = myDB.selectone("SELECT * from nzblog WHERE nzbname=? or altnzbname=?", [nzbname, nzbname]).fetchone()
@@ -2137,8 +2177,8 @@ class PostProcessor(object):
                             OComicname = oneinfo['COMIC']
                             OIssue = oneinfo['ISSUE']
                             OPublisher = oneinfo['PUBLISHER']
-                            OSeriesYear = oneoff['SHIPDATE'][:4]
-                            OSeriesVolume = oneoff['volume']
+                            OSeriesYear = oneinfo['SHIPDATE'][:4]
+                            OSeriesVolume = oneinfo['volume']
 
                         ppinfo.append({'comicid':       oneinfo['ComicID'],
                                        'comicname':     OComicname,
@@ -2323,6 +2363,8 @@ class PostProcessor(object):
         module = self.module
         myDB = db.DBConnection()
         manual_list = None
+        manual_arclist = None
+
         if tinfo is not None: #manual is None:
             sandwich = None
             issueid = tinfo['issueid']
@@ -2781,155 +2823,9 @@ class PostProcessor(object):
             #issueno = str(issuenum).split('.')[0]
             #new CV API - removed all decimals...here we go AGAIN!
             issuenum = issuenzb['Issue_Number']
-            issue_except = 'None'
-
-            if 'au' in issuenum.lower() and issuenum[:1].isdigit():
-                issuenum = re.sub("[^0-9]", "", issuenum)
-                issue_except = ' AU'
-            elif 'ai' in issuenum.lower() and issuenum[:1].isdigit():
-                issuenum = re.sub("[^0-9]", "", issuenum)
-                issue_except = ' AI'
-            elif 'inh' in issuenum.lower() and issuenum[:1].isdigit():
-                issuenum = re.sub("[^0-9]", "", issuenum)
-                issue_except = '.INH'
-            elif 'now' in issuenum.lower() and issuenum[:1].isdigit():
-                if '!' in issuenum: issuenum = re.sub('\!', '', issuenum)
-                issuenum = re.sub("[^0-9]", "", issuenum)
-                issue_except = '.NOW'
-            elif 'bey' in issuenum.lower() and issuenum[:1].isdigit():
-                issuenum = re.sub("[^0-9]", "", issuenum)
-                issue_except = '.BEY'
-            elif 'mu' in issuenum.lower() and issuenum[:1].isdigit():
-                issuenum = re.sub("[^0-9]", "", issuenum)
-                issue_except = '.MU'
-            elif 'hu' in issuenum.lower() and issuenum[:1].isdigit():
-                issuenum = re.sub("[^0-9]", "", issuenum)
-                issue_except = '.HU'
-            elif 'deaths' in issuenum.lower() and issuenum[:1].isdigit():
-                issuenum = re.sub("[^0-9]", "", issuenum)
-                issue_except = '.DEATHS'
-            elif '\xbd' in issuenum:
-                issuenum = '0.5'
-            elif '\xbc' in issuenum:
-                issuenum = '0.25'
-            elif '\xbe' in issuenum:
-                issuenum = '0.75'
-            elif '\u221e' in issuenum:
-                #issnum = utf-8 will encode the infinity symbol without any help
-                issuenum = 'infinity'
-            else:
-                exceptionmatch = [x for x in mylar.ISSUE_EXCEPTIONS if x.lower() in issuenum.lower()]
-                if exceptionmatch:
-                    logger.fdebug('[FILECHECKER] We matched on : ' + str(exceptionmatch))
-                    for x in exceptionmatch:
-                        issuenum = re.sub("[^0-9]", "", issuenum)
-                        issue_except = x
-
-            if '.' in issuenum:
-                iss_find = issuenum.find('.')
-                iss_b4dec = issuenum[:iss_find]
-                if iss_b4dec == '':
-                    iss_b4dec = '0'
-                iss_decval = issuenum[iss_find +1:]
-                if iss_decval.endswith('.'): iss_decval = iss_decval[:-1]
-                if int(iss_decval) == 0:
-                    iss = iss_b4dec
-                    issdec = int(iss_decval)
-                    issueno = str(iss)
-                    self._log("Issue Number: %s" % issueno)
-                    logger.fdebug('%s Issue Number: %s' % (module, issueno))
-                else:
-                    if len(iss_decval) == 1:
-                        iss = iss_b4dec + "." + iss_decval
-                        issdec = int(iss_decval) * 10
-                    else:
-                        iss = iss_b4dec + "." + iss_decval.rstrip('0')
-                        issdec = int(iss_decval.rstrip('0')) * 10
-                    issueno = iss_b4dec
-                    self._log("Issue Number: %s" % iss)
-                    logger.fdebug('%s Issue Number: %s' % (module, iss))
-            else:
-                iss = issuenum
-                issueno = iss
-
-            # issue zero-suppression here
-            if mylar.CONFIG.ZERO_LEVEL is False:
-                zeroadd = ""
-            else:
-                if any([mylar.CONFIG.ZERO_LEVEL_N  == "none", mylar.CONFIG.ZERO_LEVEL is None]): zeroadd = ""
-                elif mylar.CONFIG.ZERO_LEVEL_N == "0x": zeroadd = "0"
-                elif mylar.CONFIG.ZERO_LEVEL_N == "00x": zeroadd = "00"
-
-            logger.fdebug('%s Zero Suppression set to : %s' % (module, mylar.CONFIG.ZERO_LEVEL_N))
-
-            prettycomiss = None
-
-            if issueno.isalpha():
-                logger.fdebug('issue detected as an alpha.')
-                prettycomiss = str(issueno)
-            else:
-                try:
-                    x = float(issueno)
-                    #validity check
-                    if x < 0:
-                        logger.info('%s I\'ve encountered a negative issue #: %s. Trying to accomodate' % (module, issueno))
-                        prettycomiss = '-%s%s' % (zeroadd, issueno[1:])
-                    elif x >= 0:
-                        pass
-                    else:
-                        raise ValueError
-                except ValueError as e:
-                    logger.warn('Unable to properly determine issue number [%s] - you should probably log this on github for help.' % issueno)
-                    return
-
-            if all([prettycomiss is None, len(str(issueno)) > 0]):
-                #if int(issueno) < 0:
-                #    self._log("issue detected is a negative")
-                #    prettycomiss = '-' + str(zeroadd) + str(abs(issueno))
-                if int(issueno) < 10:
-                    logger.fdebug('issue detected less than 10')
-                    if '.' in iss:
-                        if int(iss_decval) > 0:
-                            issueno = str(iss)
-                            prettycomiss = str(zeroadd) + str(iss)
-                        else:
-                            prettycomiss = str(zeroadd) + str(int(issueno))
-                    else:
-                        prettycomiss = str(zeroadd) + str(iss)
-                    if issue_except != 'None':
-                        prettycomiss = str(prettycomiss) + issue_except
-                    logger.fdebug('%s Zero level supplement set to %s. Issue will be set as : %s' % (module, mylar.CONFIG.ZERO_LEVEL_N, prettycomiss))
-                elif int(issueno) >= 10 and int(issueno) < 100:
-                    logger.fdebug('issue detected greater than 10, but less than 100')
-                    if any([mylar.CONFIG.ZERO_LEVEL_N == "none", mylar.CONFIG.ZERO_LEVEL_N is None, mylar.CONFIG.ZERO_LEVEL is False]):
-                        zeroadd = ""
-                    else:
-                        zeroadd = "0"
-                    if '.' in iss:
-                        if int(iss_decval) > 0:
-                            issueno = str(iss)
-                            prettycomiss = str(zeroadd) + str(iss)
-                        else:
-                           prettycomiss = str(zeroadd) + str(int(issueno))
-                    else:
-                        prettycomiss = str(zeroadd) + str(iss)
-                    if issue_except != 'None':
-                        prettycomiss = str(prettycomiss) + issue_except
-                    logger.fdebug('%s Zero level supplement set to %s. Issue will be set as : %s' % (module, mylar.CONFIG.ZERO_LEVEL_N, prettycomiss))
-                else:
-                    logger.fdebug('issue detected greater than 100')
-                    if '.' in iss:
-                        if int(iss_decval) > 0:
-                            issueno = str(iss)
-                    prettycomiss = str(issueno)
-                    if issue_except != 'None':
-                        prettycomiss = str(prettycomiss) + issue_except
-                    logger.fdebug('%s Zero level supplement set to %s. Issue will be set as : %s' % (module, mylar.CONFIG.ZERO_LEVEL_N, prettycomiss))
-
-            elif len(str(issueno)) == 0:
-                prettycomiss = str(issueno)
-                logger.fdebug('issue length error - cannot determine length. Defaulting to None: %s ' % prettycomiss)
-
+            
+            prettycomiss = helpers.issue_number_parser(issuenum, issue_id=issueid, pretty_string = True).asString
+            
             if annchk == "yes":
                 self._log("Annual detected.")
             logger.fdebug('%s Pretty Comic Issue is : %s' % (module, prettycomiss))
@@ -2968,7 +2864,7 @@ class PostProcessor(object):
                 comversion = 'None'
             #if comversion is None, remove it so it doesn't populate with 'None'
             if comversion == 'None':
-                chunk_f_f = re.sub('\$VolumeN', '', mylar.CONFIG.FILE_FORMAT)
+                chunk_f_f = re.sub(r'\$VolumeN', '', mylar.CONFIG.FILE_FORMAT)
                 chunk_f = re.compile(r'\s+')
                 chunk_file_format = chunk_f.sub(' ', chunk_f_f)
                 self._log("No version # found for series - tag will not be available for renaming.")
@@ -2978,7 +2874,7 @@ class PostProcessor(object):
                 chunk_file_format = mylar.CONFIG.FILE_FORMAT
 
             if annchk == "no":
-                chunk_f_f = re.sub('\$Annual', '', chunk_file_format)
+                chunk_f_f = re.sub(r'\$Annual', '', chunk_file_format)
                 chunk_f = re.compile(r'\s+')
                 chunk_file_format = chunk_f.sub(' ', chunk_f_f)
                 logger.fdebug('%s Not an annual - removing from filename parameters' % module)
@@ -3197,8 +3093,8 @@ class PostProcessor(object):
                 if mylar.CONFIG.REPLACE_SPACES:
                     #mylar.CONFIG.REPLACE_CHAR ...determines what to replace spaces with underscore or dot
                     nfilename = nfilename.replace(' ', mylar.CONFIG.REPLACE_CHAR)
-            nfilename = re.sub('[\,\:\?\"\']', '', nfilename)
-            nfilename = re.sub('[\/\*]', '-', nfilename)
+            nfilename = re.sub(r'[\,\:\?\"\']', '', nfilename)
+            nfilename = re.sub(r'[\/\*]', '-', nfilename)
             if ml is not None and ml['ForcedMatch'] is True:
                 xyb = nfilename.find('[__')
                 if xyb != -1:
