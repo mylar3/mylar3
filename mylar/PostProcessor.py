@@ -53,6 +53,22 @@ def _acquire_apilock(wait=0):
 
 
 
+def watch_digits(watch_values, watchmatch):
+    """The issue number (or volume number, for collected editions) a parsed file gives for a series.
+
+    None when the file has no number - for a one-shot that is fine: it can only be #1.
+    """
+    collected = any([watch_values['Type'] == 'TPB', watch_values['Type'] == 'HC', watch_values['Type'] == 'GN']) and watch_values['Total'] > 1
+    one_shot = watch_values['Type'] == 'One-Shot' and watch_values['Total'] == 1
+    if not (collected or one_shot):
+        return watchmatch['justthedigits']
+    if watchmatch['series_volume'] is not None:
+        return re.sub(r'[^0-9]', '', watchmatch['series_volume']).strip()
+    if watchmatch['justthedigits'] is None:
+        return None
+    return re.sub(r'[^0-9.\-\u00BC-\u00BE\u2150-\u215E\u221E]', '', watchmatch['justthedigits']).strip()
+
+
 def is_meta_cache_dir(path):
     """True only for a metatagging work folder (tempfile.mkdtemp(prefix='mylar_', dir=CACHE_DIR)).
 
@@ -1464,13 +1480,7 @@ class PostProcessor(object):
                             continue
                         else:
                             try:
-                                if (any([cs['WatchValues']['Type'] == 'TPB', cs['WatchValues']['Type'] == 'HC', cs['WatchValues']['Type'] == 'GN']) and cs['WatchValues']['Total'] > 1) or all([cs['WatchValues']['Type'] == 'One-Shot', cs['WatchValues']['Total'] == 1]):
-                                    if watchmatch['series_volume'] is not None:
-                                        just_the_digits = re.sub(r'[^0-9]', '', watchmatch['series_volume']).strip()
-                                    else:
-                                        just_the_digits = re.sub(r'[^0-9.\-\u00BC-\u00BE\u2150-\u215E\u221E]', '', watchmatch['justthedigits']).strip()
-                                else:
-                                    just_the_digits = watchmatch['justthedigits']
+                                just_the_digits = watch_digits(cs['WatchValues'], watchmatch)
                             except Exception as e:
                                 logger.warn('[Exception: %s] Unable to properly match up/retrieve issue number (or volume) for this [CS: %s] [WATCHMATCH: %s]' % (e, cs, watchmatch))
                                 nm+=1

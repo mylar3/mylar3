@@ -528,3 +528,23 @@ def test_refresh_could_find_issue(issuedb, int_issue, year, expected):
 @pytest.mark.unit
 def test_refresh_for_a_series_with_no_issues_loaded(issuedb):
     assert pp_module.refresh_could_find_issue(issuedb, '99999', 1000, '2026') is True
+
+
+def _wm(digits, volume=None):
+    return {'justthedigits': digits, 'series_volume': volume}
+
+
+@pytest.mark.parametrize('values, match, expected', [
+    # a one-shot released without a number (Free Comic Book Day 2023: Spider-Man/Venom) used to crash the match
+    ({'Type': 'One-Shot', 'Total': 1}, _wm(None), None),
+    ({'Type': 'One-Shot', 'Total': 1}, _wm('001'), '001'),
+    ({'Type': 'One-Shot', 'Total': 1}, _wm(None, 'v2'), '2'),
+    ({'Type': 'TPB', 'Total': 5}, _wm('03', 'v3'), '3'),
+    ({'Type': 'TPB', 'Total': 5}, _wm('03'), '03'),
+    ({'Type': 'Print', 'Total': 40}, _wm('012'), '012'),
+    ({'Type': 'Print', 'Total': 40}, _wm(None), None),
+])
+def test_watch_digits(values, match, expected):
+    from mylar.PostProcessor import watch_digits
+    assert watch_digits(values, match) == expected
+
