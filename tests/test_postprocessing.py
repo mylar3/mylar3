@@ -548,3 +548,33 @@ def test_watch_digits(values, match, expected):
     from mylar.PostProcessor import watch_digits
     assert watch_digits(values, match) == expected
 
+
+@pytest.mark.unit
+def test_untracked_series_go_to_import_results(monkeypatch, tmp_path):
+    from mylar import PostProcessor, db as realdb
+    monkeypatch.setattr(mylar, 'DATA_DIR', str(tmp_path))
+    from mylar import cv, mb
+    monkeypatch.setattr(cv, 'getComic', lambda *a, **k: pytest.fail('no ComicVine calls'))
+    monkeypatch.setattr(mb, 'findComic', lambda *a, **k: pytest.fail('no ComicVine calls'))
+    myDB = realdb.DBConnection()
+    myDB.action('CREATE TABLE importresults (impID TEXT, ComicName TEXT, ComicYear TEXT, Status TEXT, ImportDate TEXT, ComicFilename TEXT, '
+                'ComicLocation TEXT, WatchMatch TEXT, DisplayName TEXT, SRID TEXT, ComicID TEXT, IssueID TEXT, Volume TEXT, IssueNumber TEXT, DynamicName TEXT)')
+    folder = tmp_path / 'pp'
+    folder.mkdir()
+    a = folder / 'Rare Flavours 003 (2023).cbz'
+    b = folder / 'Rare Flavours v2 001 (2024).cbz'
+    for f in (a, b):
+        f.write_bytes(b'PK')
+    files = [(str(a), {'series_name': 'Rare Flavours', 'issue_number': '003', 'issue_year': '2023', 'series_volume': None}),
+             (str(b), {'series_name': 'Rare Flavours', 'issue_number': '001', 'issue_year': '2024', 'series_volume': '2'}),
+             (str(folder / 'gone.cbz'), {'series_name': 'Gone', 'issue_number': '1', 'issue_year': None, 'series_volume': None})]
+    try:
+        assert PostProcessor.queue_untracked_for_import(files) == 2
+        rows = myDB.select('SELECT * FROM importresults ORDER BY ComicFilename')
+        assert [(r['ComicFilename'], r['Volume'], r['IssueNumber'], r['Status'], r['DynamicName'], r['ComicLocation']) for r in rows] == [
+            (a.name, None, '003', 'Not Imported', 'rareflavours', str(a)),
+            (b.name, 'v2', '001', 'Not Imported', 'rareflavours', str(b))]
+        assert PostProcessor.queue_untracked_for_import(files) == 0       # a second run doesn't list them twice
+        assert len(myDB.select('SELECT * FROM importresults')) == 2
+    finally:
+        realdb.close_thread_connections()

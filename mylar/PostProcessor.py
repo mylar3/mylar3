@@ -28,6 +28,7 @@ import subprocess
 import urllib.request, urllib.error, urllib.parse
 import sys
 import pathlib
+import random
 from xml.dom.minidom import parseString
 import mylar
 
@@ -67,6 +68,58 @@ def watch_digits(watch_values, watchmatch):
     if watchmatch['justthedigits'] is None:
         return None
     return re.sub(r'[^0-9.\-\u00BC-\u00BE\u2150-\u215E\u221E]', '', watchmatch['justthedigits']).strip()
+
+
+def import_volume(fl):
+    """The volume of a parsed file as Import Results stores it ('v2'), or None."""
+    volume = fl.get('series_volume')
+    if volume is None or str(volume).strip() in ('', 'None'):
+        return None
+    volume = str(volume).strip()
+    return volume if volume.lower().startswith('v') else 'v' + volume
+
+
+def queue_untracked_for_import(untracked):
+    """Put files whose series isn't on the watchlist onto Import Results for review.
+
+    untracked is a list of (full path, parsed file) pairs. Nothing here asks ComicVine anything:
+    the rows are the same ones a library scan writes, so picking the volume (and the CV calls
+    that costs) happens only when the series is confirmed on the Import Results page.
+    Returns the number of files queued; a file already listed there is left as it is.
+    """
+    if not untracked:
+        return 0
+    myDB = db.DBConnection()
+    queued = 0
+    series = set()
+    for path, fl in untracked:
+        if not os.path.isfile(path):
+            continue
+        if myDB.selectone('SELECT impID FROM importresults WHERE ComicLocation=?', [path]).fetchone():
+            continue
+        dynamicname = filechecker.FileChecker().dynamic_replace(fl['series_name'])['mod_seriesname']
+        dynamicname = re.sub(r'[\|\s]', '', dynamicname.lower()).strip()
+        myDB.upsert('importresults',
+                    {'Status':        'Not Imported',
+                     'ComicName':     fl['series_name'],
+                     'DisplayName':   fl['series_name'],
+                     'DynamicName':   dynamicname,
+                     'ComicID':       None,
+                     'IssueID':       None,
+                     'Volume':        import_volume(fl),
+                     'IssueNumber':   fl.get('issue_number'),
+                     'ComicYear':     fl.get('issue_year'),
+                     'ComicFilename': os.path.basename(path),
+                     'ComicLocation': path,
+                     'ImportDate':    helpers.today(),
+                     'WatchMatch':    None},
+                    {'impID': str(random.randint(1000000, 99999999))})
+        queued += 1
+        series.add(fl['series_name'])
+    if queued:
+        logger.info('[POST-PROCESSING] %s file(s) from %s series not on the watchlist were added to Import Results for review: %s'
+                    % (queued, len(series), ', '.join(sorted(series))))
+    return queued
 
 
 def is_meta_cache_dir(path):
@@ -982,6 +1035,10 @@ class PostProcessor(object):
                 manual_arclist = []
                 oneoff_issuelist = []
                 manual_list = []
+                # A plain folder run (not one aimed at a series, issue or download) offers files of
+                # series nobody tracks to Import Results instead of just leaving them behind.
+                queue_untracked = all([self.nzb_name == 'Manual Run', self.comicid is None, self.issueid is None, self.ddl is False])
+                untracked = []
                 for fl in filelist['comiclist']:
                     if all([fl['series_name'] is not None, fl['series_name'] != '']) and mylar.CONFIG.IGNORE_COVERS is True:
                         cvchk = re.sub(r'[\s\s+\_\.]', '', fl['series_name']).lower()
@@ -1301,6 +1358,8 @@ class PostProcessor(object):
                                 #if not comicseries:
                                 #    logger.error('[%s][%s] No Series named %s - checking against Story Arcs (just in case). If I do not find anything, maybe you should be running Import?' % (module, fl['comicfilename'], fl['series_name']))
                                 #    continue
+                    if queue_untracked and not comicseries and fl['series_name']:
+                        untracked.append((full_filename, fl))
                     watchvals = []
                     for wv in comicseries:
                         logger.fdebug('Now checking: %s [%s]' % (wv['ComicName'], wv['ComicID']))
@@ -2397,6 +2456,15 @@ class PostProcessor(object):
                                     logger.fdebug('%s[SUCCESSFUL MATCH: %s-%s] Match Verified for %s' % (module, ofv['ComicName'], ofv['ComicID'], fl['comicfilename'])) #helpers.conversion(fl['comicfilename'])))
                                     self.matched = True
                                     break
+
+                if untracked:
+                    # a file can still have matched a story arc or a one-off on the pull list
+                    # (by file name: a matched entry's path can leave out the sub-folder)
+                    claimed = set(os.path.basename(x['ComicLocation']) for x in manual_list + manual_arclist + oneoff_issuelist)
+                    try:
+                        queue_untracked_for_import([u for u in untracked if os.path.basename(u[0]) not in claimed])
+                    except Exception as e:
+                        logger.warn('%s Unable to add untracked series to Import Results: %s' % (module, e))
 
                 if filelist['comiccount'] > 0:
                     logger.fdebug('%s There are %s files found that match on your watchlist, %s files are considered one-off\'s, and %s files do not match anything' % (module, len(manual_list), len(oneoff_issuelist), int(filelist['comiccount']) - len(manual_list)))
