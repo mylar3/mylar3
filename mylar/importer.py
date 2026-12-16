@@ -1163,7 +1163,7 @@ def issue_collection(issuedata, nostatus, serieslast_updated=None, suppress_adda
         pass
 
     logger.info('nostatus: %s' % nostatus)
-    logger.info('issuedata: %s' % (issuedata))
+    logger.fdebug('issuedata: %s' % (issuedata))
 
     myDB = db.DBConnection()
     nowdate = datetime.datetime.now()

@@ -1481,7 +1481,7 @@ def get_imprint_volume_and_booktype(series, comicyear, publisher, firstissueid, 
         else:
             break
 
-    logger.info('comic_values: %s' % (comic,))
+    logger.fdebug('comic_values: %s' % (comic,))
 
     return comic
 

@@ -1716,7 +1716,7 @@ class FileChecker(object):
                                      'filename':   filename,
                                      'comicsize':  comicsize})
 
-        logger.info('there are %s files.' % len(filelist))
+        logger.fdebug('there are %s files.' % len(filelist))
 
         return filelist
 

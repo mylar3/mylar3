@@ -698,7 +698,7 @@ class GC(object):
             if current_page_span is not None:
                 page_no = current_page_span.text
 
-        logger.info(f'There are {len(articles)} results on page {page_no} (of {total_pages}) [Status Code: {status_code}]')
+        logger.fdebug(f'There are {len(articles)} results on page {page_no} (of {total_pages}) [Status Code: {status_code}]')
 
         for f in articles:
             id = f['id']

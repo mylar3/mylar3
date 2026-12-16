@@ -1183,7 +1183,7 @@ class search_check(object):
                     or all([cmloopit == 4, findcomiciss == 1, pc_in is None])
                 ):
                     nowrite = False
-                    logger.info('[nzbprov:%s] provider_stat: %s' % (nzbprov, provider_stat,))
+                    logger.fdebug('[nzbprov:%s] provider_stat: %s' % (nzbprov, provider_stat,))
                     if nzbprov == 'torznab' or provider_stat['type'] == 'torznab':
                         nzbid = search.generate_id(provider_stat, entry['id'], ComicName)
                     elif 'DDL' in nzbprov:
@@ -1333,5 +1333,5 @@ class search_check(object):
                     # (This reduces to prefer_pack == is_pack, but that's harder to grok)
                     return maybe_value
                 candidate = maybe_value
-        logger.info('candidate: %s' % candidate)
+        logger.fdebug('candidate: %s' % candidate)
         return candidate

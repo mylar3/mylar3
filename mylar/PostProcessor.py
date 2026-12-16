@@ -921,7 +921,7 @@ class PostProcessor(object):
                     flc = filechecker.FileChecker(self.nzb_folder, justparse=True, pp_mode=True)
                     filelist = flc.listFiles()
                     if filelist['comiccount'] == 0: # is None:
-                        logger.warn('There were no files located - check the debugging logs if you think this is in error.')
+                        logger.fdebug('There were no files located - check the debugging logs if you think this is in error.')
                         self.valreturn.append({"self.log": self.log,
                                                "mode": 'stop'})
                         return self.queue.put(self.valreturn)
@@ -1287,7 +1287,7 @@ class PostProcessor(object):
                                 #    continue
                     watchvals = []
                     for wv in comicseries:
-                        logger.info('Now checking: %s [%s]' % (wv['ComicName'], wv['ComicID']))
+                        logger.fdebug('Now checking: %s [%s]' % (wv['ComicName'], wv['ComicID']))
                         #do some extra checks in here to ignore these types:
                         # check for valid issue number - if not, don't even bother checking it
                         # TODO Not sure why this is here.  If it catches any exception, then it's going to cause problems further down.
@@ -1323,7 +1323,7 @@ class PostProcessor(object):
                                     logger.fdebug('Series is 100%s complete, however status is not Wanted (or Snatched), but %s. Set to Wanted for this to post-process on the next run.' % ('%', dbcheck[0]))
                                     continue
                             else:
-                                logger.warn('%s [%s] is either Paused or in an Ended status with 100%s completion. Ignoring for match.' % (wv['ComicName'], wv['ComicYear'], '%'))
+                                logger.fdebug('%s [%s] is either Paused or in an Ended status with 100%s completion. Ignoring for match.' % (wv['ComicName'], wv['ComicYear'], '%'))
                                 continue
                         wv_comicname = wv['ComicName']
                         wv_dynamicname = wv['DynamicComicName']
@@ -1490,7 +1490,7 @@ class PostProcessor(object):
                             datematch = "False"
 
                             if temploc is None and all([cs['WatchValues']['Type'] != 'TPB', cs['WatchValues']['Type'] != 'GN', cs['WatchValues']['Type'] != 'HC', cs['WatchValues']['Type'] != 'One-Shot']):
-                                logger.info('this should have an issue number to match to this particular series: %s' % cs['ComicID'])
+                                logger.fdebug('this should have an issue number to match to this particular series: %s' % cs['ComicID'])
                                 continue
 
                             if temploc is not None and (any(['annual' in temploc.lower(), 'special' in temploc.lower()]) and mylar.CONFIG.ANNUALS_ON is True):
@@ -1639,7 +1639,7 @@ class PostProcessor(object):
                                     if fcdigit is None:
                                         logger.info('%s[ISSUE-VERIFY] Found matching issue for ComicID: %s / IssueID: %s' % (module, cs['ComicID'], isc['IssueID']))
                                     else:
-                                        logger.info('%s[ISSUE-VERIFY] Found matching issue # %s for ComicID: %s / IssueID: %s' % (module, fcdigit, cs['ComicID'], isc['IssueID']))
+                                        logger.fdebug('%s[ISSUE-VERIFY] Found matching issue # %s for ComicID: %s / IssueID: %s' % (module, fcdigit, cs['ComicID'], isc['IssueID']))
 
                                 known_issueid = self.issueid if self.issueid is not None else issueid_from_download_folder(watchmatch.get('sub'))
                                 direct_issue_match = known_issueid is not None and str(known_issueid) == str(isc['IssueID'])
@@ -2120,7 +2120,7 @@ class PostProcessor(object):
                                                 if fcdigit is None:
                                                     logger.info('%s Found matching issue for ComicID: %s / IssueID: %s' % (module, v[i]['WatchValues']['ComicID'], isc['IssueID']))
                                                 else:
-                                                    logger.info('%s Found matching issue # %s for ComicID: %s / IssueID: %s' % (module, fcdigit, v[i]['WatchValues']['ComicID'], isc['IssueID']))
+                                                    logger.fdebug('%s Found matching issue # %s for ComicID: %s / IssueID: %s' % (module, fcdigit, v[i]['WatchValues']['ComicID'], isc['IssueID']))
 
                                             #logger.fdebug('datematch: %s' % datematch)
                                             #logger.fdebug('temploc: %s' % helpers.issuedigits(temploc))

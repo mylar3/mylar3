@@ -1036,7 +1036,7 @@ def LoadAlternateSearchNames(seriesname_alt, comicid):
         Alternate_Names['AlternateName'] = AS_Alt
         Alternate_Names['ComicID'] = comicid
         Alternate_Names['Count'] = alt_count
-        logger.info('AlternateNames returned:' + str(Alternate_Names))
+        logger.fdebug('AlternateNames returned:' + str(Alternate_Names))
 
         return Alternate_Names
 
