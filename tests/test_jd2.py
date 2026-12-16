@@ -1,4 +1,5 @@
 import datetime
+import os
 import json
 import queue
 import types
@@ -7,7 +8,7 @@ import pytest
 
 import mylar
 from mylar.downloaders import jdownloader2
-from mylar.downloaders.jdownloader2 import JDownloader2
+from mylar.downloaders.jdownloader2 import JDownloader2, package_folder
 from mylar.queues import jd2 as jd2_queue
 
 
@@ -525,3 +526,25 @@ def test_resolve_link_loads_old_cookie_file_format(gc):
     gc.session.get = lambda url, **kw: FakeResp(302, {'Location': 'https://www.mediafire.com/file/x'})
     assert gc.resolve_link('https://getcomics.org/dls/xyz') == 'https://www.mediafire.com/file/x'
     assert gc.session.cookies.get('cf_clearance') == 'old' and gc.flare_posts == []
+
+
+@pytest.mark.unit
+def test_failed_job_leaves_no_empty_package_folder(monitor, cfg):
+    folder = os.path.join(cfg.JD2_LOCAL_DIR, package_folder(item()))
+    os.makedirs(folder)
+    monitor.client = FakeClient(states={'77': {'state': 'failed', 'detail': 'link offline'}})
+    monitor.handle(item(jd2_job_id=0, link='https://mega.nz/x', link_type='GC-Mega'))
+    monitor.poll()
+    assert not os.path.exists(folder)
+    assert os.path.isdir(cfg.JD2_LOCAL_DIR)
+
+
+@pytest.mark.unit
+def test_failed_job_keeps_a_package_folder_with_files(monitor, cfg):
+    folder = os.path.join(cfg.JD2_LOCAL_DIR, package_folder(item()))
+    os.makedirs(folder)
+    open(os.path.join(folder, 'Saga 001 (2012).cbz.part'), 'w').close()
+    monitor.client = FakeClient(states={'77': {'state': 'failed', 'detail': 'link offline'}})
+    monitor.handle(item(jd2_job_id=0, link='https://mega.nz/x', link_type='GC-Mega'))
+    monitor.poll()
+    assert os.path.isdir(folder)

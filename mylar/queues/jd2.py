@@ -234,6 +234,18 @@ class JD2Monitor(object):
             table.pop(job_id, None)
         self.rate_limit_checked.discard(job_id)
 
+    def remove_empty_package_folder(self, item):
+        """JD2 makes the package folder when the job starts and leaves it behind when the job fails."""
+        folder = local_package_path(item)
+        if not folder or not os.path.isdir(folder):
+            return
+        try:
+            if not os.listdir(folder):
+                os.rmdir(folder)
+                logger.fdebug('[JD2-QUEUE] Removed the empty package folder %s.' % folder)
+        except OSError as err:
+            logger.fdebug('[JD2-QUEUE] Left the package folder %s: %s' % (folder, err))
+
     def remove_from_jd2(self, job_id, item):
         client = self.get_client()
         if client is None:
@@ -302,6 +314,7 @@ class JD2Monitor(object):
         if job_id is not None:
             self.forget(job_id)
             self.remove_from_jd2(job_id, item)
+        self.remove_empty_package_folder(item)
         logger.warn('[JD2-QUEUE] Download %s via %s failed: %s' % (item['id'], item.get('link_type'), reason))
         failed = self.link_type_failure.setdefault(item['id'], [])
         if item.get('link_type') and item['link_type'] not in failed:

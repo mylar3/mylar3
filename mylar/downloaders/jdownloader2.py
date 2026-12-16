@@ -49,7 +49,7 @@ def package_folder(item: Dict[str, Any]) -> str:
 
 def local_package_path(item: Dict[str, Any]) -> Optional[str]:
     """Where Mylar can find the package folder (JD2_LOCAL_DIR maps JD2's path when it runs elsewhere)."""
-    root = mylar.CONFIG.JD2_LOCAL_DIR or mylar.CONFIG.JD2_DEST_DIR
+    root = getattr(mylar.CONFIG, 'JD2_LOCAL_DIR', None) or getattr(mylar.CONFIG, 'JD2_DEST_DIR', None)
     if not root:
         return None
     return os.path.join(root, package_folder(item))
