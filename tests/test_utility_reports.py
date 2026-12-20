@@ -33,3 +33,31 @@ def test_report_defaults_to_log_dir_and_its_folder_is_created(tmp_path, name, re
     fh, out = mod.open_report(str(path), ['time', 'result'])      # header only on a new file
     fh.close()
     assert path.read_text().splitlines() == ['time,result', 't,ok']
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('name', ['rename_to_format', 'cbr_cleanup', 'cbr2cbz'])
+def test_missing_db_stops_before_anything_is_created(tmp_path, monkeypatch, name):
+    mod = _load(name)
+    monkeypatch.setattr('sys.argv', [name + '.py', '--run', '--db', str(tmp_path / 'mylar.db'),
+                                     '--report', str(tmp_path / 'logs' / 'r.csv')])
+    with pytest.raises(SystemExit):
+        mod.main()
+    assert os.listdir(tmp_path) == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('name', ['cbr_cleanup', 'cbr2cbz'])
+def test_backup_goes_in_a_backup_folder_next_to_the_db(tmp_path, name):
+    import sqlite3
+    src = tmp_path / 'mylar.db'
+    with sqlite3.connect(src) as c:
+        c.execute('CREATE TABLE t (x)')
+    dest = _load(name).backup_db(str(src))
+    assert os.path.dirname(dest) == str(tmp_path / 'backup') and os.path.getsize(dest) > 0
+
+
+@pytest.mark.unit
+def test_rename_backup_folder_is_next_to_the_db(tmp_path):
+    assert _load('rename_to_format').backup_folder(str(tmp_path / 'mylar.db')) == str(tmp_path / 'backup')
+    assert os.path.isdir(tmp_path / 'backup')

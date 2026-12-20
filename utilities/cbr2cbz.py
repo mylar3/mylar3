@@ -82,8 +82,15 @@ def tag(mylar_url, issueid, comicid):
         r.read()
 
 
+def backup_folder(db_path):
+    """backup/ next to mylar.db (Mylar's own backup folder), created if needed."""
+    folder = os.path.join(os.path.dirname(os.path.abspath(db_path)), 'backup')
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
 def backup_db(db_path):
-    dest = os.path.join(REPO, 'backup', 'mylar.db.before-cbr2cbz-%s' % datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
+    dest = os.path.join(backup_folder(db_path), 'mylar.db.before-cbr2cbz-%s' % datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
     src = sqlite3.connect(db_path)
     out = sqlite3.connect(dest)
     with out:
@@ -281,6 +288,8 @@ def main():
     ap.add_argument('--library', default='/Volumes/docker/komga/data', help='only used to list CBRs Mylar does not know about')
     ap.add_argument('--report', help="CSV report (default: cbr2cbz-report.csv in Mylar's log_dir)")
     a = ap.parse_args()
+    if not os.path.isfile(a.db) or os.path.getsize(a.db) == 0:
+        ap.error('no mylar.db at %s - pass --db for your Mylar install' % a.db)
     a.report = a.report or default_report(a.db)
 
     db = sqlite3.connect(a.db, timeout=60)

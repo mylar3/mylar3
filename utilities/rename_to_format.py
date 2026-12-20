@@ -56,6 +56,13 @@ def load_mylar(snapshot):
     return helpers.rename_param
 
 
+def backup_folder(db_path):
+    """backup/ next to mylar.db (Mylar's own backup folder), created if needed."""
+    folder = os.path.join(os.path.dirname(os.path.abspath(db_path)), 'backup')
+    os.makedirs(folder, exist_ok=True)
+    return folder
+
+
 def snapshot_db(db_path, dest):
     src, out = sqlite3.connect(db_path), sqlite3.connect(dest)
     with out:
@@ -188,6 +195,8 @@ def main():
     ap.add_argument('--db', default=os.path.join(REPO, 'mylar.db'))
     ap.add_argument('--report', help="CSV report (default: rename-report.csv in Mylar's log_dir)")
     a = ap.parse_args()
+    if not os.path.isfile(a.db) or os.path.getsize(a.db) == 0:
+        ap.error('no mylar.db at %s - pass --db for your Mylar install' % a.db)
     a.report = a.report or default_report(a.db)
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -199,7 +208,7 @@ def main():
     if a.run:
         # opened before the backup, so a bad report path stops here
         fh, out = open_report(a.report, ['time', 'result', 'IssueID', 'folder', 'old name', 'new name', 'detail'])
-        backup = os.path.join(REPO, 'backup', 'mylar.db.before-rename-%s' % datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
+        backup = os.path.join(backup_folder(a.db), 'mylar.db.before-rename-%s' % datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
         print('Database backed up to %s' % snapshot_db(a.db, backup))
 
     counts = {}
