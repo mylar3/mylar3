@@ -32,7 +32,7 @@ import random
 from xml.dom.minidom import parseString
 import mylar
 
-from mylar import logger, db, helpers, updater, notifiers, filechecker, weeklypull, getimage
+from mylar import logger, db, helpers, updater, notifiers, filechecker, weeklypull, getimage, coveronly
 
 
 # how long an API/DDL post-processing run waits for another one to finish before giving up
@@ -345,7 +345,7 @@ def set_aside_corrupt_file(path):
     except (OSError, IOError) as e:
         logger.warn('[FAILED-DOWNLOAD] Unable to move %s out of the folder monitor folder: %s' % (path, e))
         return None
-    logger.info('[FAILED-DOWNLOAD] Moved the corrupt file to %s' % dest)
+    logger.info('[FAILED-DOWNLOAD] Moved %s to %s' % (os.path.basename(real), dest))
     folder = os.path.dirname(real)
     while folder != root and folder.startswith(root + os.sep):
         try:
@@ -567,13 +567,15 @@ class PostProcessor(object):
             return False
         return True
 
-    def fail_corrupt_download(self, path):
+    def fail_corrupt_download(self, path, reason=None):
         """A file in the folder being scanned is corrupt (eg. a usenet download missing articles, that the
         client still reported as complete). If it's a download Mylar snatched, the first time it fails the same
         download is sent to a blackhole client again (see retry_download); otherwise it's marked as failed - so
         that result is never grabbed again - and, with automatic failed handling on, the issue is searched for
         again. Otherwise the issue would stay 'Snatched' forever. The corrupt file is moved out of the folder
         monitor folder (see set_aside_corrupt_file) so it isn't checked again on every scan.
+        A file that is intact but isn't the issue (eg. only its cover - see coveronly) is handled the same way;
+        reason then says what is wrong with it, in place of 'is corrupt'.
         Returns True if the download was retried or marked failed."""
         if not mylar.CONFIG.FAILED_DOWNLOAD_HANDLING:
             return False
@@ -586,7 +588,7 @@ class PostProcessor(object):
             logger.fdebug('[FAILED-DOWNLOAD] %s does not match a download that is still marked as Snatched.' % path)
             return False
 
-        retry_or_fail_snatched_download(row, '%s is corrupt' % os.path.basename(path))
+        retry_or_fail_snatched_download(row, '%s %s' % (os.path.basename(path), reason or 'is corrupt'))
         set_aside_corrupt_file(path)
         return True
 
@@ -1040,12 +1042,6 @@ class PostProcessor(object):
                 queue_untracked = all([self.nzb_name == 'Manual Run', self.comicid is None, self.issueid is None, self.ddl is False])
                 untracked = []
                 for fl in filelist['comiclist']:
-                    if all([fl['series_name'] is not None, fl['series_name'] != '']) and mylar.CONFIG.IGNORE_COVERS is True:
-                        cvchk = re.sub(r'[\s\s+\_\.]', '', fl['series_name']).lower()
-                        if any(['coveronly' in cvchk, 'coversonly' in cvchk]):
-                            logger.fdebug('Cover only detected. Ignoring result.')
-                            continue
-
                     if os.path.isfile(fl['comiclocation']):
                         full_filename = fl['comiclocation']
                     else:
@@ -1061,6 +1057,15 @@ class PostProcessor(object):
                             logger.warn(f"CRC Check: File {full_filename} failed condition check ({condition_check['quality']}).  Ignoring file.")
                             self.fail_corrupt_download(full_filename)
                             continue
+                        # A cover-only release isn't the issue: fail it like a corrupt download, so another copy is
+                        # searched for, rather than filing it into the library. Process_next also compares it with
+                        # the series' other issues once it knows the series.
+                        if mylar.CONFIG.IGNORE_COVERS is True:
+                            cover_reason = coveronly.cover_only_reason(full_filename)
+                            if cover_reason:
+                                logger.warn('%s %s is not a whole issue - %s. Ignoring it.' % (module, full_filename, cover_reason))
+                                self.fail_corrupt_download(full_filename, reason='is cover-only (%s)' % cover_reason)
+                                continue
                     else:
                         logger.warn(f"Could not find file {full_filename}.  Skipping condition check.")
 
@@ -3498,6 +3503,30 @@ class PostProcessor(object):
                 logger.fdebug('%s odir: %s' % (module, odir))
                 logger.fdebug('%s ofilename: %s' % (module, ofilename))
 
+
+            # Don't file a cover-only release as the issue (see coveronly): with the series known, it is also
+            # compared with the series' other issues, which catches a cover with a few extra pages.
+            if mylar.CONFIG.IGNORE_COVERS is True:
+                src = ml['ComicLocation'] if ml is not None else os.path.join(odir, ofilename)
+                cover_reason = coveronly.cover_only_reason(src, comlocation)
+                if cover_reason:
+                    self._log("%s is not a whole issue - %s. Not post-processing it." % (os.path.basename(src), cover_reason))
+                    logger.warn('%s %s is not a whole issue of %s #%s - %s.' % (module, src, series, issuenum, cover_reason))
+                    self.failed_files += 1
+                    if ml is not None:
+                        # A file found by a folder scan: fail the download it came from, if it was snatched.
+                        self.fail_corrupt_download(src, reason='is cover-only (%s)' % cover_reason)
+                        self.valreturn.append({"self.log": self.log,
+                                               "mode": 'stop'})
+                    else:
+                        self.valreturn.append({"self.log":    self.log,
+                                               "mode":        'fail',
+                                               "issueid":     issueid,
+                                               "comicid":     comicid,
+                                               "comicname":   comicnzb['ComicName'],
+                                               "issuenumber": issuenzb['Issue_Number'],
+                                               "annchk":      annchk})
+                    return self.queue.put(self.valreturn)
 
             #if meta-tagging is not enabled, we need to declare the check as being fail
             #if meta-tagging is enabled, it gets changed just below to a default of pass
