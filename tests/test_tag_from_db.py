@@ -323,3 +323,24 @@ def test_backup_goes_in_a_backup_folder_next_to_the_db(tmp_path):
         c.execute('CREATE TABLE t (x)')
     dest = tfd.backup_db(str(src))
     assert os.path.dirname(dest) == str(tmp_path / 'backup') and os.path.getsize(dest) > 0
+
+
+@pytest.mark.unit
+def test_report_defaults_to_mylars_log_dir(tmp_path):
+    cfg = tmp_path / 'config.ini'
+    cfg.write_text('[General]\nlog_dir = %s\n' % (tmp_path / 'mylogs'))
+    assert tfd.default_report(str(cfg), str(tmp_path / 'mylar.db')) == str(tmp_path / 'mylogs' / 'tag-from-db-report.csv')
+    assert tfd.default_report(str(tmp_path / 'none.ini'), str(tmp_path / 'mylar.db')) == \
+        str(tmp_path / 'logs' / 'tag-from-db-report.csv')
+
+
+@pytest.mark.unit
+def test_report_folder_is_created(lib, monkeypatch):
+    folder, db = lib
+    _zip(folder / 'Spider-Boy 010 (2024).cbz', _tagged())
+    report = folder.parent / (folder.name + '-new') / 'logs' / 'r.csv'
+    monkeypatch.setattr(tfd, 'backup_db', lambda path: 'backup')
+    monkeypatch.setattr(tfd.sqlite3, 'connect', lambda *a, **k: db)
+    monkeypatch.setattr('sys.argv', ['tag_from_db.py', '--drift', '--run', '--report', str(report), '--db', _stub_db(folder)])
+    tfd.main()
+    assert report.read_text().startswith('time,result')

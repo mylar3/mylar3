@@ -189,13 +189,24 @@ def _write_retry(fn):
 DRIFT_STAMP = 'Re-tagged from mylar.db (ComicVine data changed)'
 
 
-def notes_format(config_path):
+def _config_value(config_path, option):
     cp = configparser.ConfigParser(interpolation=None)
     cp.read(config_path)
     for section in cp.sections():
-        if cp.has_option(section, 'ct_notes_format'):
-            return cp.get(section, 'ct_notes_format').strip()
-    return 'Issue ID'
+        if cp.has_option(section, option):
+            value = cp.get(section, option).strip()
+            return None if value in ('', 'None') else value
+    return None
+
+
+def notes_format(config_path):
+    return _config_value(config_path, 'ct_notes_format') or 'Issue ID'
+
+
+def default_report(config_path, db_path):
+    """tag-from-db-report.csv in Mylar's log_dir, or in logs/ next to mylar.db."""
+    folder = _config_value(config_path, 'log_dir') or os.path.join(os.path.dirname(os.path.abspath(db_path)), 'logs')
+    return os.path.join(folder, 'tag-from-db-report.csv')
 
 
 def backup_db(db_path):
@@ -220,7 +231,7 @@ def main():
     ap.add_argument('--limit', type=int, help='stop after tagging this many files')
     ap.add_argument('--db', default=os.path.join(REPO, 'mylar.db'))
     ap.add_argument('--config', default=os.path.join(REPO, 'config.ini'))
-    ap.add_argument('--report', default='/Applications/mylar3/logs/tag-from-db-report.csv')
+    ap.add_argument('--report', help="CSV report (default: tag-from-db-report.csv in Mylar's log_dir)")
     a = ap.parse_args()
 
     if not os.path.isfile(a.db) or os.path.getsize(a.db) == 0:
@@ -231,12 +242,14 @@ def main():
     db.row_factory = sqlite3.Row
     fmt = notes_format(a.config)
     if a.run:
-        print('Database backed up to %s' % backup_db(a.db))
+        a.report = a.report or default_report(a.config, a.db)
+        os.makedirs(os.path.dirname(os.path.abspath(a.report)), exist_ok=True)
         new_report = not os.path.exists(a.report)
-        fh = open(a.report, 'a', newline='')
+        fh = open(a.report, 'a', newline='')            # before the backup, so a bad path stops here
         out = csv.writer(fh)
         if new_report:
             out.writerow(['time', 'result', 'IssueID', 'file', 'detail'])
+        print('Database backed up to %s' % backup_db(a.db))
 
     counts, done = {}, 0
     for r in issues(db, a.comic):
