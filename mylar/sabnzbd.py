@@ -30,6 +30,14 @@ from mylar import logger, cdh_mapping
 SAB_TIMEOUT = (15, 60)
 
 
+def stage_actions_text(stage):
+    """Lower-cased text of one stage_log entry's actions (a list of messages, or a single string)."""
+    actions = stage.get('actions') or []
+    if isinstance(actions, str):
+        actions = [actions]
+    return ' '.join(str(a) for a in actions).lower()
+
+
 class SABnzbd(object):
     def __init__(self, params, files=None):
         self.sab_url = mylar.CONFIG.SAB_HOST + '/api'
@@ -267,12 +275,15 @@ class SABnzbd(object):
                     stage = hq['stage_log']
                     logger.fdebug('stage: %s' % (stage,))
                     for x in stage:
-                        if 'Failed' in x['actions'] and any([x['name'] == 'Unpack', x['name'] == 'Repair']):
-                            if 'moving' in x['actions']:
+                        # SABnzbd gives each stage's actions as a list of messages, e.g.
+                        # ["Repair failed, not enough repair blocks (5 short)"], so look inside them.
+                        actions = stage_actions_text(x)
+                        if 'failed' in actions and x.get('name') in ('Unpack', 'Repair'):
+                            if 'moving' in actions:
                                 logger.warn('There was a failure in SABnzbd during the unpack/repair phase that caused a failure: %s' % x['actions'])
                             else:
                                 logger.warn('Failure occured during the Unpack/Repair phase of SABnzbd. This is probably a bad file: %s' % x['actions'])
-                                if mylar.FAILED_DOWNLOAD_HANDLING is True:
+                                if mylar.CONFIG.FAILED_DOWNLOAD_HANDLING is True:
                                     found = {'status':   True,
                                              'name':     re.sub('.nzb', '', hq['nzb_name']).strip(),
                                              'location': os.path.abspath(os.path.join(hq['storage'], os.pardir)),
