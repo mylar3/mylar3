@@ -64,6 +64,44 @@ def addvialist(queue):
     OnDemandWorker('mass-refresh', [queue], _mass_refresh_item)._run()
     return False
 
+def series_recent_status(row, today=None):
+    """'Continuing', 'Ended', 'Loading' or 'Unknown' for a comics row (LatestDate, ComicPublished,
+    ForceContinuing, NewPublish).
+
+    Continuing: forced, or published to the present / this year with a new issue in the last
+    55 days (or NewPublish set). Anything else with dates is Ended.
+    """
+    today = today or datetime.date.today()
+    latestdate = row['LatestDate']
+    published = row['ComicPublished']
+    if latestdate is None:
+        return 'Loading'
+    if published is None or published == '':
+        return 'Unknown'
+    if row['ForceContinuing'] == 1:
+        return 'Continuing'
+    if 'present' in published.lower() or str(today.year) in latestdate:
+        if row['NewPublish']:
+            return 'Continuing'
+        try:
+            c_date = datetime.date(int(latestdate[:4]), int(latestdate[5:7]), 1)
+        except ValueError:
+            return 'Unknown'
+        return 'Continuing' if (today - c_date).days < 55 else 'Ended'
+    return 'Ended'
+
+
+def refresh_interval_hours(row, today=None):
+    """Hours between scheduled refreshes of a series: REFRESH_CACHE days, or REFRESH_CACHE_ENDED
+    days for one that has ended (its data rarely changes; a new issue on the weekly pull list
+    still refreshes it at once)."""
+    days = mylar.CONFIG.REFRESH_CACHE
+    ended_days = mylar.CONFIG.REFRESH_CACHE_ENDED or 0
+    if ended_days > days and series_recent_status(row, today) == 'Ended':
+        days = ended_days
+    return days * 24
+
+
 def dbUpdate(ComicIDList=None, calledfrom=None, sched=False):
     if mylar.IMPORTLOCK:
         logger.info('Import is currently running - deferring this until the next scheduled run sequence.')
@@ -75,26 +113,7 @@ def dbUpdate(ComicIDList=None, calledfrom=None, sched=False):
             comiclist = []
             completelist = myDB.select("SELECT LatestDate, ComicPublished, ForceContinuing, NewPublish, LastUpdated, ComicID, ComicName, Corrected_SeriesYear, Corrected_Type, ComicYear, Status from comics WHERE Status='Active' or Status='Loading' order by LastUpdated DESC, LatestDate ASC")
             for comlist in completelist:
-                if comlist['LatestDate'] is None:
-                    recentstatus = 'Loading'
-                elif comlist['ComicPublished'] is None or comlist['ComicPublished'] == '' or comlist['LatestDate'] is None:
-                    recentstatus = 'Unknown'
-                elif comlist['ForceContinuing'] == 1:
-                    recentstatus = 'Continuing'
-                elif 'present' in comlist['ComicPublished'].lower() or (helpers.today()[:4] in comlist['LatestDate']):
-                    latestdate = comlist['LatestDate']
-                    c_date = datetime.date(int(latestdate[:4]), int(latestdate[5:7]), 1)
-                    n_date = datetime.date.today()
-                    recentchk = (n_date - c_date).days
-                    if comlist['NewPublish']:
-                        recentstatus = 'Continuing'
-                    else:
-                        if recentchk < 55:
-                            recentstatus = 'Continuing'
-                        else:
-                            recentstatus = 'Ended'
-                else:
-                    recentstatus = 'Ended'
+                recentstatus = series_recent_status(comlist)
 
                 if recentstatus == 'Continuing':
                     comiclist.append({"LatestDate":            comlist['LatestDate'],
@@ -107,7 +126,7 @@ def dbUpdate(ComicIDList=None, calledfrom=None, sched=False):
                                       "Corrected_Type":        comlist['Corrected_Type']})
 
         else:
-            comiclist = myDB.select("SELECT LatestDate, LastUpdated, ComicID, ComicName, ComicYear, Corrected_SeriesYear, Corrected_Type, Status from comics WHERE Status='Active' or Status='Loading' order by LastUpdated DESC, latestDate ASC")
+            comiclist = myDB.select("SELECT LatestDate, ComicPublished, ForceContinuing, NewPublish, LastUpdated, ComicID, ComicName, ComicYear, Corrected_SeriesYear, Corrected_Type, Status from comics WHERE Status='Active' or Status='Loading' order by LastUpdated DESC, latestDate ASC")
     else:
         comiclist = []
         comiclisting = ComicIDList
@@ -116,6 +135,11 @@ def dbUpdate(ComicIDList=None, calledfrom=None, sched=False):
 
     if all([sched is False, calledfrom is None]):
         logger.info('Starting update for %i active comics' % len(comiclist))
+
+    if ComicIDList is None and (mylar.CONFIG.REFRESH_CACHE_ENDED or 0) > mylar.CONFIG.REFRESH_CACHE:
+        ended = sum(1 for c in comiclist if 'ComicPublished' in c.keys() and series_recent_status(c) == 'Ended')
+        logger.info('[REFRESH] %s ended series are refreshed every %s days, the other %s every %s days.'
+                    % (ended, mylar.CONFIG.REFRESH_CACHE_ENDED, len(comiclist) - ended, mylar.CONFIG.REFRESH_CACHE))
 
     cnt = 1
 
@@ -147,7 +171,7 @@ def dbUpdate(ComicIDList=None, calledfrom=None, sched=False):
                 n_date = datetime.datetime.now()
                 absdiff = abs(n_date - c_obj_date)
                 hours = (absdiff.days * 24 * 60 * 60 + absdiff.seconds) / 3600.0
-                cache_hours = mylar.CONFIG.REFRESH_CACHE * 24
+                cache_hours = refresh_interval_hours(comic) if 'ComicPublished' in comic.keys() else mylar.CONFIG.REFRESH_CACHE * 24
                 if hours < cache_hours:
                     #logger.fdebug('%s [%s] Was refreshed less than %s hours ago. Skipping Refresh at this time.' % (ComicName, ComicID, cache_hours))
                     cnt +=1

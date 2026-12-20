@@ -40,6 +40,7 @@ _CONFIG_DEFINITIONS = OrderedDict({
     'CACHE_DIR': (str, 'General', None),
     'DYNAMIC_UPDATE': (int, 'General', 0),
     'REFRESH_CACHE': (int, 'General', 7),
+    'REFRESH_CACHE_ENDED': (int, 'General', 60),   # days between refreshes of series that have ended (0: same as REFRESH_CACHE)
     'ANNUALS_ON': (bool, 'General', False),
     'SYNO_FIX': (bool, 'General', False),
     'LAUNCH_BROWSER' : (bool, 'General', False),
