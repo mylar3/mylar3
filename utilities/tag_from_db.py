@@ -23,6 +23,19 @@ ComicSize is updated; nothing else in the database changes. Mylar may keep runni
     python3 utilities/tag_from_db.py --run
 
 A copy of mylar.db is put in backup/ first, and each result is appended to a CSV report.
+
+Drift (--drift): a tag is a snapshot of mylar.db when it was written, and Mylar refreshes
+series data from ComicVine every few days, so a ComicVine correction can leave old tags
+stale. --drift looks only at files whose ComicInfo.xml already carries an issue ID and
+lists those whose Series, Number, Volume, Title, Year, Month or Publisher no longer
+match mylar.db, with the fields that differ. With --run it re-tags just those files
+(merged into the existing tag: pages, credits, summary and other fields stay). Values
+are compared trimmed, numbers normalised (010 = 10), so cosmetic differences don't
+count. A field mylar.db has no value for is not compared. A tag whose issue ID is not
+the database's is reported as id-mismatch and never re-tagged.
+
+    python3 utilities/tag_from_db.py --drift          # dry run: lists drifted files
+    python3 utilities/tag_from_db.py --drift --run
 """
 import argparse
 import configparser
@@ -61,17 +74,16 @@ def issues(db, comicid=None):
     return db.execute(sql + ' ORDER BY c.ComicLocation, i.Location', args).fetchall()
 
 
-
-
-
-
+def expected_fields(r):
+    """localtag's fields for issue row r, with the series' start year as Volume (as above)."""
+    row = dict(r)
+    row['Series'] = r['ComicName']
+    return localtag.fields_from_row(row, volume=r['ComicYear'])
 
 
 def build(raw, r, notes_format='Issue ID'):
     """The new ComicInfo.xml for issue row r, keeping what an existing tag (raw bytes or None) has."""
-    row = dict(r)
-    row['Series'] = r['ComicName']
-    return localtag.build(raw, localtag.fields_from_row(row, volume=r['ComicYear']), notes_format)
+    return localtag.build(raw, expected_fields(r), notes_format)
 
 
 def inspect(path):
@@ -107,6 +119,74 @@ def plan(r):
     return ('merge' if raw else 'new'), '', name, raw
 
 
+DRIFT_FIELDS = ('Series', 'Number', 'Volume', 'Title', 'Year', 'Month', 'Publisher')
+
+
+def _norm(field, value):
+    """value as compared for drift: trimmed with runs of whitespace collapsed; numbers normalised."""
+    text = re.sub(r'\s+', ' ', str(value)).strip() if value is not None else ''
+    if field == 'Number':
+        return norm_number(text)
+    if field in ('Volume', 'Year', 'Month') and text.isdigit():
+        return str(int(text))
+    return text
+
+
+def drift_diffs(raw, r):
+    """[(field, in the tag, in mylar.db)] for the fields where ComicInfo.xml (bytes) and issue row r differ.
+
+    Fields mylar.db has no value for are skipped: re-tagging would not change them.
+    """
+    root = ET.fromstring(raw)
+    want = expected_fields(r)
+    diffs = []
+    for field in DRIFT_FIELDS:
+        if localtag._blank(want.get(field)):
+            continue
+        have = root.findtext(field)
+        if _norm(field, have) != _norm(field, want[field]):
+            diffs.append((field, (have or '').strip(), str(want[field]).strip()))
+    return diffs
+
+
+def plan_drift(r):
+    """(result, detail, diffs) for one issue row in --drift mode.
+
+    result is 'drift' (diffs lists them), 'in-sync', 'untagged' (no issue ID: the plain
+    mode's job), 'id-mismatch', 'missing', 'bad-zip' or 'bad-xml'.
+    """
+    path = os.path.join(r['ComicLocation'], r['Location'])
+    if not os.path.isfile(path):
+        return 'missing', 'no file', []
+    try:
+        names, name, raw, tagid, num = inspect(path)
+    except (zipfile.BadZipFile, OSError, KeyError) as e:
+        return 'bad-zip', str(e), []
+    if not tagid:
+        return 'untagged', '', []
+    ids = sorted({a or b for a, b in ID_RE.findall(raw.decode('utf-8', 'ignore'))})
+    if ids != [str(r['IssueID'])]:
+        return 'id-mismatch', 'tag has issue ID %s, mylar.db has %s' % ('/'.join(ids), r['IssueID']), []
+    try:
+        diffs = drift_diffs(raw, r)
+    except ET.ParseError as e:
+        return 'bad-xml', str(e), []
+    if not diffs:
+        return 'in-sync', '', []
+    return 'drift', '; '.join('%s: %r -> %r' % d for d in diffs), diffs
+
+
+def _write_retry(fn):
+    """fn(), retried once if the SMB share drops the file handle (EBADF)."""
+    try:
+        return fn()
+    except OSError as e:
+        if e.errno != errno.EBADF:
+            raise
+        return fn()
+
+
+DRIFT_STAMP = 'Re-tagged from mylar.db (ComicVine data changed)'
 
 
 def notes_format(config_path):
@@ -131,6 +211,8 @@ def backup_db(db_path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--run', action='store_true', help='tag the files (without it, only lists what would be done)')
+    ap.add_argument('--drift', action='store_true',
+                    help='check files already tagged with an issue ID against mylar.db; with --run, re-tag those that differ')
     ap.add_argument('--comic', action='append', help='only this ComicID (may be repeated)')
     ap.add_argument('--limit', type=int, help='stop after tagging this many files')
     ap.add_argument('--db', default=os.path.join(REPO, 'mylar.db'))
@@ -154,27 +236,35 @@ def main():
         if a.limit is not None and done >= a.limit:
             break
         path = os.path.join(r['ComicLocation'], r['Location'])
-        result, detail, name, raw = plan(r)
-        if result == 'tagged':
-            continue
-        if result in ('merge', 'new') and a.run:
+        if a.drift:
+            result, detail, _ = plan_drift(r)
+            if result in ('in-sync', 'untagged'):
+                counts[result] = counts.get(result, 0) + 1
+                continue
+            act = result == 'drift'
+        else:
+            result, detail, name, raw = plan(r)
+            if result == 'tagged':
+                continue
+            act = result in ('merge', 'new')
+        if act and a.run:
             try:
-                xml = build(raw, r, fmt)
-                try:
-                    write(path, name, xml)
-                except OSError as e:
-                    if e.errno != errno.EBADF:
-                        raise
-                    write(path, name, xml)      # the SMB share drops a handle now and then: one retry
+                if a.drift:
+                    _write_retry(lambda: localtag.tag_file(path, expected_fields(r), fmt, stamp=DRIFT_STAMP))
+                else:
+                    xml = build(raw, r, fmt)
+                    _write_retry(lambda: write(path, name, xml))
                 db.execute('UPDATE issues SET ComicSize = ? WHERE IssueID = ?', [os.path.getsize(path), r['IssueID']])
                 db.commit()
-                result = 'tagged-' + result
+                result = 'retagged' if a.drift else 'tagged-' + result
                 done += 1
             except OSError as e:
                 result, detail = ('busy' if e.errno == errno.EBUSY else 'failed'), str(e)
             except (zipfile.BadZipFile, zlib.error, EOFError) as e:
                 result, detail = 'bad-zip', 'corrupt archive, left as it was: %s' % e
-        elif result in ('merge', 'new'):
+            except ET.ParseError as e:
+                result, detail = 'bad-xml', str(e)
+        elif act:
             done += 1
         counts[result] = counts.get(result, 0) + 1
         print('%-16s %s/%s %s' % (result, os.path.basename(r['ComicLocation']), r['Location'], detail))
@@ -183,6 +273,8 @@ def main():
             fh.flush()
 
     print(', '.join('%s %d' % kv for kv in sorted(counts.items())) or 'Nothing to tag.')
+    if a.drift and counts.get('id-mismatch'):
+        print('id-mismatch files are never re-tagged here: check which issue each file really is.')
     print('Report: %s' % a.report if a.run else 'Dry run - nothing changed. Add --run to apply.')
 
 
