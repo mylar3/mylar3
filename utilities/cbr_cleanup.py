@@ -17,6 +17,7 @@ Issues whose .cbr is present and readable are left for cbr2cbz.py.
 A copy of mylar.db is put in backup/ first, and each change is appended to a CSV report.
 """
 import argparse
+import configparser
 import csv
 import datetime
 import os
@@ -84,23 +85,47 @@ def backup_db(db_path):
     return dest
 
 
+def default_report(db_path, config_path=None):
+    """cbr-cleanup-report.csv in Mylar's log_dir (from config.ini), or in logs/ next to mylar.db."""
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.read(config_path or os.path.join(REPO, 'config.ini'))
+    folder = None
+    for section in cp.sections():
+        if cp.has_option(section, 'log_dir'):
+            folder = cp.get(section, 'log_dir').strip()
+            break
+    if folder in (None, '', 'None'):
+        folder = os.path.join(os.path.dirname(os.path.abspath(db_path)), 'logs')
+    return os.path.join(folder, 'cbr-cleanup-report.csv')
+
+
+def open_report(path, header):
+    """The CSV report opened for appending (folder created, header on a new file): (file, writer)."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    new_report = not os.path.exists(path)
+    fh = open(path, 'a', newline='')
+    out = csv.writer(fh)
+    if new_report:
+        out.writerow(header)
+    return fh, out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--run', action='store_true', help='make the changes (without it, only lists them)')
     ap.add_argument('--db', default=os.path.join(REPO, 'mylar.db'))
-    ap.add_argument('--report', default='/Applications/mylar3/logs/cbr-cleanup-report.csv')
+    ap.add_argument('--report', help="CSV report (default: cbr-cleanup-report.csv in Mylar's log_dir)")
     a = ap.parse_args()
+    a.report = a.report or default_report(a.db)
 
     db = sqlite3.connect(a.db, timeout=60)
     db.row_factory = sqlite3.Row
     actions = list(plan(db))
     if a.run:
+        # opened before the backup, so a bad report path stops here
+        fh, out = open_report(a.report, ['time', 'action', 'IssueID', 'series', 'issue', 'old status', 'new status',
+                                         'old file', 'new file', 'deleted'])
         print('Database backed up to %s' % backup_db(a.db))
-        new_report = not os.path.exists(a.report)
-        fh = open(a.report, 'a', newline='')
-        out = csv.writer(fh)
-        if new_report:
-            out.writerow(['time', 'action', 'IssueID', 'series', 'issue', 'old status', 'new status', 'old file', 'new file', 'deleted'])
 
     counts = {}
     for r, delete, action, cbz, status in actions:
