@@ -1031,7 +1031,8 @@ class FileChecker(object):
                         break
                     elif pis['mod_position'] > finddash and finddash != -1:
                         if yearmodposition is not None:
-                            if finddash < yearmodposition and finddash > (yearmodposition + len(split_file[yearposition])):
+                            # a dash after the year starts an issue title (eg. '- 3-D Man'), so a number past it isn't the issue
+                            if finddash > (yearmodposition + len(split_file[yearposition])):
                                 logger.fdebug('issue number is positioned after a dash - probably not an issue number, but part of an issue title')
                                 dash_numbers.append({'mod_position': pis['mod_position'],
                                                      'number':       pis['number'],
