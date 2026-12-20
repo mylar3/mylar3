@@ -199,7 +199,10 @@ def notes_format(config_path):
 
 
 def backup_db(db_path):
-    dest = os.path.join(REPO, 'backup', 'mylar.db.before-tag-from-db-%s' % datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
+    """Copy mylar.db into backup/ next to it (Mylar's own backup folder)."""
+    folder = os.path.join(os.path.dirname(os.path.abspath(db_path)), 'backup')
+    os.makedirs(folder, exist_ok=True)
+    dest = os.path.join(folder, 'mylar.db.before-tag-from-db-%s' % datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
     src, out = sqlite3.connect(db_path), sqlite3.connect(dest)
     with out:
         src.backup(out)
@@ -220,6 +223,10 @@ def main():
     ap.add_argument('--report', default='/Applications/mylar3/logs/tag-from-db-report.csv')
     a = ap.parse_args()
 
+    if not os.path.isfile(a.db) or os.path.getsize(a.db) == 0:
+        ap.error('no mylar.db at %s - pass --db (and --config) for your Mylar install' % a.db)
+    if not os.path.isfile(a.config):
+        print('Warning: no config.ini at %s - using the "Issue ID" notes format' % a.config)
     db = sqlite3.connect(a.db, timeout=60)
     db.row_factory = sqlite3.Row
     fmt = notes_format(a.config)

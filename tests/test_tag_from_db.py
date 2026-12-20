@@ -38,6 +38,14 @@ def _zip(path, comicinfo=None, name='ComicInfo.xml'):
             z.writestr(name, comicinfo)
 
 
+def _stub_db(folder):
+    """A non-empty file for --db (main()'s connect is patched to the in-memory db), kept outside folder."""
+    path = os.path.join(os.path.dirname(str(folder)), os.path.basename(str(folder)) + '-mylar.db')
+    with open(path, 'wb') as fh:
+        fh.write(b'x')
+    return path
+
+
 def _row(db):
     return tfd.issues(db)[0]
 
@@ -135,7 +143,7 @@ def test_corrupt_page_is_reported_and_the_file_left_alone(lib, monkeypatch, caps
     monkeypatch.setattr(tfd, 'issues', lambda db_, comic: [row])
     monkeypatch.setattr(tfd, 'backup_db', lambda path: 'backup')
     monkeypatch.setattr(tfd.sqlite3, 'connect', lambda *a, **k: db)
-    monkeypatch.setattr('sys.argv', ['tag_from_db.py', '--run', '--report', str(folder / 'r.csv')])
+    monkeypatch.setattr('sys.argv', ['tag_from_db.py', '--run', '--report', str(folder / 'r.csv'), '--db', _stub_db(folder)])
     tfd.main()
     assert 'bad-zip' in capsys.readouterr().out
     assert p.read_bytes() == bytes(data)
@@ -172,7 +180,8 @@ def _drift_main(db, monkeypatch, folder, *args):
     monkeypatch.setattr(tfd, 'issues', lambda db_, comic=None: rows)
     monkeypatch.setattr(tfd, 'backup_db', lambda path: 'backup')
     monkeypatch.setattr(tfd.sqlite3, 'connect', lambda *a, **k: db)
-    monkeypatch.setattr('sys.argv', ['tag_from_db.py', '--drift', '--report', str(folder / 'r.csv')] + list(args))
+    monkeypatch.setattr('sys.argv', ['tag_from_db.py', '--drift', '--report', str(folder / 'r.csv'),
+                                      '--db', _stub_db(folder)] + list(args))
     tfd.main()
 
 
@@ -297,3 +306,20 @@ def test_drift_run_skips_a_locked_file(lib, monkeypatch, capsys):
     _drift_main(db, monkeypatch, folder, '--run')
     assert 'busy' in capsys.readouterr().out
     assert p.read_bytes() == before
+
+
+@pytest.mark.unit
+def test_missing_db_stops_before_anything_is_created(tmp_path, monkeypatch):
+    monkeypatch.setattr('sys.argv', ['tag_from_db.py', '--drift', '--run', '--db', str(tmp_path / 'mylar.db')])
+    with pytest.raises(SystemExit):
+        tfd.main()
+    assert os.listdir(tmp_path) == []
+
+
+@pytest.mark.unit
+def test_backup_goes_in_a_backup_folder_next_to_the_db(tmp_path):
+    src = tmp_path / 'mylar.db'
+    with sqlite3.connect(src) as c:
+        c.execute('CREATE TABLE t (x)')
+    dest = tfd.backup_db(str(src))
+    assert os.path.dirname(dest) == str(tmp_path / 'backup') and os.path.getsize(dest) > 0
