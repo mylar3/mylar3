@@ -272,7 +272,10 @@ def dbUpdate(ComicIDList=None, calledfrom=None, sched=False):
                         #delete the data here if it's all valid.
                         logger.fdebug("Deleting all old issue data to make sure new data is clean...")
                         myDB.action('DELETE FROM issues WHERE ComicID=?', [ComicID])
-                        myDB.action('DELETE FROM annuals WHERE ComicID=?', [ComicID])
+                        if mylar.CONFIG.ANNUALS_ON:
+                            # with integration off the annual check is skipped, so there is nothing to re-add:
+                            # keep the existing rows rather than wiping them on every refresh.
+                            myDB.action('DELETE FROM annuals WHERE ComicID=?', [ComicID])
                         mylar.importer.issue_collection(chkstatus['issuedata'], nostatus='True', serieslast_updated=lastupdated)
                         #need to update annuals at this point too....
                         if chkstatus['anndata'] is not None:

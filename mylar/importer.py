@@ -1416,10 +1416,16 @@ def updateissuedata(comicid, comicname=None, issued=None, comicIssues=None, call
             return {'status': 'failure'}
 
     # poll against annuals here - to make sure annuals are uptodate.
-    annualchk = annual_check(comicname, SeriesYear, comicid, issuetype, issuechk, annualchk, series_status)
-    if annualchk is None:
+    # Only with annual integration on: the check costs a ComicVine search plus two calls per attached annual
+    # series on every refresh, and with integration off nothing searches or shows those annuals.
+    if mylar.CONFIG.ANNUALS_ON:
+        annualchk = annual_check(comicname, SeriesYear, comicid, issuetype, issuechk, annualchk, series_status)
+        if annualchk is None:
+            annualchk = []
+        logger.fdebug('Finished Annual checking.')
+    else:
         annualchk = []
-    logger.fdebug('Finished Annual checking.')
+        logger.fdebug('Annual integration is off: skipped the annual check (no ComicVine calls for annuals).')
 
     n = 0
     iscnt = int(comicIssues)
