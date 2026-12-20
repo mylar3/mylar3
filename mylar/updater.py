@@ -25,6 +25,7 @@ import calendar
 
 import mylar
 from mylar import db, logger, helpers, filechecker, libraryroot
+import mylar.retag
 
 def _mass_refresh_item(item, source_queue):
     time.sleep(3)
@@ -36,7 +37,9 @@ def _mass_refresh_item(item, source_queue):
     if r_mode == 'updateissuedata':
         logger.info('[MASS-REFRESH][WEEKLY-UPDATER] Now updating series data for %s (%s) [%s] ' % (item.get('comicname'), item.get('seriesyear'), item['comicid']))
         mylar.GLOBAL_MESSAGES = {'status': 'success', 'comicname': item.get('comicname'), 'seriesyear': item.get('seriesyear'), 'comicid': item['comicid'], 'tables': 'both', 'message': 'Now refreshing %s (%s)' % (item.get('comicname'), item.get('seriesyear'))}
+        tags_before = mylar.retag.safe_snapshot(item['comicid'])
         mylar.importer.updateissuedata(item['comicid'], item.get('comicname'), calledfrom=item.get('calledfrom'), serieslast_updated=item.get('serieslast_updated'))
+        mylar.retag.retag_changed(item['comicid'], tags_before)
     elif r_mode == 'manualannual':
         logger.info('[MASS-REFRESH][WEEKLY-UPDATER][AnnualID:%s] Now updating series data for %s (%s) [%s] ' % (item['manual_comicid'], item.get('comicname'), item.get('seriesyear'), item['comicid']))
         mylar.GLOBAL_MESSAGES = {'status': 'success', 'comicname': item.get('comicname'), 'seriesyear': item.get('seriesyear'), 'comicid': item['comicid'], 'tables': 'both', 'message': 'Now refreshing %s (%s)' % (item.get('comicname'), item.get('seriesyear'))}
@@ -263,6 +266,7 @@ def dbUpdate(ComicIDList=None, calledfrom=None, sched=False):
                         last_issuedate = lastissuedate['ReleaseDate']
 
                 if whack == False:
+                    tags_before = mylar.retag.safe_snapshot(ComicID)
                     chkstatus = mylar.importer.addComictoDB(ComicID, mismatch, calledfrom='dbupdate', annload=annload, csyear=csyear, fixed_type=fixed_type)
                     if chkstatus['status'] == 'complete':
                         #delete the data here if it's all valid.
@@ -486,6 +490,7 @@ def dbUpdate(ComicIDList=None, calledfrom=None, sched=False):
 
                     logger.info('I have added ' + str(len(newiss)) + ' new issues for this series that were not present before.')
                     forceRescan(ComicID)
+                    mylar.retag.retag_changed(ComicID, tags_before)
 
                     #series.json updater here (after all data written out)
                     if not calledfrom == 'json_api' and mylar.CONFIG.SERIES_METADATA_LOCAL is True:

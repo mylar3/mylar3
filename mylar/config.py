@@ -353,6 +353,7 @@ _CONFIG_DEFINITIONS = OrderedDict({
     'UNRAR_CMD': (str, 'Metatagging', None),
     'CT_NOTES_FORMAT': (str, 'Metatagging', 'Issue ID'),
     'CT_TAG_SOURCE': (str, 'Metatagging', 'local'),
+    'RETAG_ON_REFRESH': (bool, 'Metatagging', True),   # re-tag library files from mylar.db when a refresh changes their issue data
     'CT_SETTINGSPATH': (str, 'Metatagging', None),
     'CMTAG_VOLUME': (bool, 'Metatagging', True),
     'CMTAG_START_YEAR_AS_VOLUME': (bool, 'Metatagging', True),

@@ -16,6 +16,7 @@ load it on its own; issue_fields() is the only part that reads Mylar's database.
 import datetime
 import os
 import re
+import stat
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -145,7 +146,7 @@ def build(raw, fields, notes_format='Issue ID', stamp='Tagged from mylar.db (Com
 def write(path, name, xml):
     """Rewrite the zip with ComicInfo.xml (name, or a new top-level one) replaced, check it, then swap it in.
 
-    Pages, their order, compression and the archive comment (CBI tags) are kept.
+    Pages, their order, compression, the archive comment (CBI tags) and the file's permissions are kept.
     """
     tmp = path + '.tagging'
     try:
@@ -163,6 +164,10 @@ def write(path, name, xml):
             expected = before if name else before + ['ComicInfo.xml']
             if after != expected or z.testzip() is not None or z.read(name or 'ComicInfo.xml') != xml:
                 raise OSError('the rewritten file did not check out')
+        try:
+            os.chmod(tmp, stat.S_IMODE(os.stat(path).st_mode))
+        except OSError:
+            pass                                    # some shares don't take a chmod: keep what the share gives
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
