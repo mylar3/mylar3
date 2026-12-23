@@ -106,7 +106,9 @@ class Client(object):
         login = self.session.post(self.url+'api/v2/auth/login',
                                   data={'username': username,
                                         'password': password})
-        if login.text == 'Ok.':
+        # qBittorrent answers a good login with "Ok.", or from 5.2.0 on with
+        # 204 and no body; a refused one with "Fails." or an error status.
+        if login.ok and login.text in ('Ok.', ''):
             self._is_authenticated = True
         else:
             return login.text
