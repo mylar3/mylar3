@@ -76,3 +76,19 @@ def test_manual_filename_parsing(monkeypatch, filename, series, issue, year, vol
                 volume,
                 year,
                 issue))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("watch_separator,file_separator", [("\u2015", " - "), (" - ", "\u2015")])
+def test_horizontal_bar_matches_hyphen(monkeypatch, watch_separator, file_separator):
+    monkeypatch.setattr(mylar, "CONFIG", mylar.config.Config("./nothing"))
+    monkeypatch.setattr(mylar.CONFIG, "IGNORE_SEARCH_WORDS", [], raising=False)
+    monkeypatch.setattr(mylar.CONFIG, "CUSTOM_ISSUE_EXCEPTIONS", [], raising=False)
+    monkeypatch.setattr(mylar.CONFIG, "ANNUALS_ON", False, raising=False)
+
+    watch = f"Star Wars: Hyperspace Stories: The Bad Batch{watch_separator}Ghost Agents"
+    filename = f"Star Wars - Hyperspace Stories - The Bad Batch{file_separator}Ghost Agents 001 (2025).cbz"
+    checker = filechecker.FileChecker(watchcomic=watch)
+    parsed = checker.parseit(path='/dummypath/', filename=filename)
+
+    assert parsed['process_status'] == 'match'
